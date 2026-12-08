@@ -1,35 +1,34 @@
 # WhatsApp Desktop (Rust + Native WebView2)
 
-Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray-icon` + `webview2-com` + Win32/WinRT API) yang memanfaatkan **Microsoft Edge WebView2** bawaan sistem. Tampilan WhatsApp tetap bersih tanpa panel tambahan yang mengganggu, dengan optimasi penuh di level sistem operasi Windows dan 100% aman bagi akun.
+Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray-icon` + `webview2-com` + Win32/WinRT API) yang memanfaatkan **Microsoft Edge WebView2** bawaan sistem. Tampilan WhatsApp tetap bersih tanpa panel tambahan yang mengganggu, dengan integrasi penuh Windows Action Center, optimasi panggilan WebRTC, performa EcoQoS, dan 100% aman bagi akun.
 
 ## Download Langsung (Windows x64)
 
-* **[Download WaDesktopRust-v0.4.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.4.0/WaDesktopRust-v0.4.0-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
-* [Lihat Halaman Release v0.4.0](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.4.0)
+* **[Download WaDesktopRust-v0.5.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.5.0/WaDesktopRust-v0.5.0-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
+* [Lihat Halaman Release v0.5.0](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.5.0)
 
 ---
 
-## Fitur Utama (v0.4.0 — OS-Level Performance & Security Edition)
+## Fitur Utama (v0.5.0 — Native Notifications, Call Engine & OS-Level Edition)
 
-### Optimasi Performa & RAM Level Windows
-1. **Windows Efficiency Mode (EcoQoS) + Pemangkasan RAM Proses Anak**
-   * Saat jendela disembunyikan ke system tray, Rust mengaktifkan **Windows EcoQoS** (`SetProcessInformation(ProcessPowerThrottling)`) sekaligus memangkas *working set* (`SetProcessWorkingSetSizeEx`) pada seluruh proses anak `msedgewebview2.exe`, lalu memulihkannya seketika saat jendela dibuka kembali.
-   * Tersedia pula aksi **"Hemat RAM Sekarang"** di menu tray dan `Ctrl+K`.
-2. **Multi-Akun Native (WA Pribadi + WA Kantor)**
-   * Jalankan akun WhatsApp kedua di jendela terpisah dengan satu klik (**`Buka Akun ke-2`** di menu tray / `Ctrl+K`, atau lewat CLI `--profile kantor`). Setiap profil memiliki penyimpanan sesi, pengaturan, dan single-instance mutex sendiri.
-3. **Kunci Aplikasi Biometrik (Windows Hello)**
-   * Lindungi WhatsApp dengan **Windows Hello** (sidik jari, wajah, atau PIN Windows) lewat WinRT `UserConsentVerifier`. Tekan **`Ctrl+Alt+L`** untuk mengunci seketika atau aktifkan **Kunci Otomatis** di menu tray saat jendela ditutup ke tray.
-4. **Protocol Handler `whatsapp://` & `wa.me`**
-   * Installer mendaftarkan protokol `whatsapp://` per-user di Windows. Klik tautan WhatsApp dari browser atau Excel langsung membuka ruang chat di jendela aktif tanpa membuka proses ganda.
-5. **Ikon Aplikasi WA × Rust Multi-Resolusi**
-   * Ikon gerigi tembaga Rust + gelembung chat hijau WhatsApp (`16`–`256 px`) tertanam langsung di resource `.exe`, Desktop, Start Menu, taskbar, dan system tray (lengkap dengan badge titik merah unread).
+### Notifikasi Native & Kualitas Panggilan (Menutup Jarak dari WA Desktop Ori)
+1. **Windows Native Action Center Toast Notifications**
+   * Pesan masuk saat jendela tidak aktif atau standby di system tray dikirim langsung ke **Windows Action Center** memakai WinRT `ToastNotificationManager` dengan ikon **WA × Rust**.
+   * Klik notifikasi langsung memunculkan dan memfokuskan jendela WhatsApp lewat protokol `whatsapp://open`.
+   * Terintegrasi penuh dengan **Privacy Shield** (isi pesan disamarkan menjadi `"Pesan baru"`) dan **Mode Fokus** (notifikasi ditahan).
+2. **Call-Grade WebRTC Engine & Call-Active EcoQoS Guard**
+   * Mengaktifkan izin `DisplayCapture` (share screen saat panggilan), `--enable-accelerated-video-decode`, `--disable-background-media-suspend`, dan `--enable-webrtc-hide-local-ips-with-mdns`.
+   * Memantau panggilan aktif lewat `ICoreWebView2_8::IsDocumentPlayingAudio()` dan hook `getUserMedia`: saat sedang menelepon lalu jendela diminimize ke tray, **EcoQoS & RAM trim otomatis ditangguhkan** agar suara dan video tetap lancar tanpa putus.
+3. **Native Download Manager & Wake Reconnect Watchdog**
+   * Seluruh file yang diunduh dari chat otomatis disimpan ke `%USERPROFILE%\Downloads` dengan penamaan anti-timpa (`file (1).xlsx`), disertai notifikasi toast dan aksi **`Buka Folder Downloads`** di `Ctrl+K`.
 
-### Privasi, Produktivitas & Kenyamanan Desktop
-* **Command Palette (`Ctrl+K`)**: Chat tanpa simpan nomor (`08xx` otomatis jadi `628xx`), Template Balasan Cepat (tidak auto-send), dan akses cepat seluruh mode.
-* **Anti-Screenshot / Share Screen Shield**: Win32 `WDA_EXCLUDEFROMCAPTURE` menyembunyikan jendela WhatsApp dari Zoom, Google Meet, Discord, OBS, dan Snipping Tool.
-* **Privacy Shield (`Ctrl+Alt+P`)**: Memburamkan chat & foto profil (terbuka saat kursor diarahkan) serta menyamarkan notifikasi pop-up.
-* **Mode Fokus**, **Always on Top (`Ctrl+Alt+T`)**, **Mini Floating Mode**, **Boss Panic Key (`Ctrl+Alt+X`)**, **Dark Native Titlebar**, **Zoom Persisten (`Ctrl++` / `-` / `0`)**, dan **Autostart Windows (`--minimized`)**.
-* **Domain Allowlist Ketat**: Navigasi internal dibatasi pada domain resmi WhatsApp (`web.whatsapp.com`, `*.whatsapp.com`, `*.whatsapp.net`, `wa.me`); tautan eksternal dibuka di browser default sistem.
+### Performa, Multi-Akun, & Keamanan Native Windows
+4. **Windows Efficiency Mode (EcoQoS) + Pemangkasan RAM Proses Anak**: Saat standby di tray (dan tidak sedang menelepon), mengaktifkan EcoQoS (`SetProcessInformation`) dan memangkas *working set* (`SetProcessWorkingSetSizeEx`) pada seluruh proses anak `msedgewebview2.exe`.
+5. **Multi-Akun Native**: Buka akun kedua di jendela terpisah lewat menu tray / `Ctrl+K` (**`Buka Akun ke-2`**) atau CLI `--profile kantor`.
+6. **Windows Hello App Lock (`Ctrl+Alt+L`)**: Kunci aplikasi dengan sidik jari, wajah, atau PIN Windows (`UserConsentVerifier`), termasuk opsi kunci otomatis saat ditutup ke tray.
+7. **Protocol Handler `whatsapp://` & `wa.me`**: Klik tautan WhatsApp dari browser atau Excel langsung membuka ruang chat di jendela aktif.
+8. **Ikon WA × Rust Multi-Resolusi (`16`–`256 px`)**: Tertanam langsung di `.exe`, Desktop, Start Menu, taskbar, dan system tray (lengkap dengan badge titik merah unread).
+9. **Command Palette (`Ctrl+K`), Anti-Screenshot (`WDA_EXCLUDEFROMCAPTURE`), Privacy Shield (`Ctrl+Alt+P`), Mode Fokus, Always on Top (`Ctrl+Alt+T`), Mini Floating Mode, Boss Panic Key (`Ctrl+Alt+X`), Dark Titlebar, Zoom Persisten, & Autostart Windows (`--minimized`)**.
 
 ---
 
@@ -37,7 +36,7 @@ Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray
 
 | Shortcut | Cakupan | Fungsi |
 | :--- | :--- | :--- |
-| `Ctrl+K` | Dalam WhatsApp | Buka Command Palette (Chat Nomor, Template, Multi-Akun, Trim RAM) |
+| `Ctrl+K` | Dalam WhatsApp | Command Palette (Chat Nomor, Template, Multi-Akun, Downloads, Trim RAM) |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Dalam WhatsApp | Perbesar / Perkecil / Reset Zoom (70%–150%) |
 | `Ctrl+Alt+W` | Global Windows | Tampilkan / Sembunyikan WhatsApp |
 | `Ctrl+Alt+L` | Global Windows | Kunci Aplikasi Sekarang (Windows Hello) |
@@ -50,13 +49,9 @@ Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray
 ## Cara Install
 
 ### Opsi A — Paket Installer (Disarankan)
-1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.4.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.4.0/WaDesktopRust-v0.4.0-win-x64.zip)**.
+1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.5.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.5.0/WaDesktopRust-v0.5.0-win-x64.zip)**.
 2. Ekstrak seluruh isi ZIP ke folder sementara.
 3. Klik dua kali **`Install.bat`**.
-4. Aplikasi dipasang ke `%LOCALAPPDATA%\Programs\WaDesktopRust`, shortcut dibuat di Desktop & Start Menu, protokol `whatsapp://` didaftarkan, dan autostart Windows aktif.
-
-#### Cara Menghapus (Uninstall)
-* Jalankan **`Uninstall.bat`** di `%LOCALAPPDATA%\Programs\WaDesktopRust` untuk menghapus aplikasi, shortcut, protokol `whatsapp://`, dan entri autostart.
 
 ### Opsi B — Build dari Source Code (Developer)
 ```powershell
@@ -66,30 +61,3 @@ cargo test
 cargo build --release
 ```
 Salin `WebView2Loader.dll` (`x64`) ke sebelah `.\target\release\wa-desktop-rust.exe` (pada toolchain `gnu`), lalu jalankan.
-
----
-
-## Struktur Proyek
-
-```text
-wa-desktop-rust/
-├── .cargo/config.toml   # Konfigurasi linker self-contained untuk target windows-gnu
-├── assets/              # app.ico (16-256px), app.rc, icon_64.rgba (WA x Rust)
-├── build.rs             # Embed app.ico ke resource Win32 binary via windres / rc.exe
-├── Cargo.toml           # Dependency & optimasi release (LTO + strip)
-├── installer/           # Script Install.bat/ps1, Uninstall.bat/ps1, README.txt
-├── src/
-│   ├── main.rs          # Window, WebView2, tray menu, multi-akun, lock, event loop
-│   ├── power.rs         # Windows EcoQoS (Efficiency Mode) & child process RAM trimmer
-│   ├── lock.rs          # Windows Hello biometrik / PIN (WinRT UserConsentVerifier)
-│   ├── protocol.rs      # Parser CLI (--profile, --minimized) & deep link whatsapp://
-│   ├── inject.js        # Command Palette (Ctrl+K), Lock Curtain, Privacy Shield, Fokus
-│   ├── phone.rs         # Normalisasi nomor HP (08xx -> 62) & URL chat langsung
-│   ├── snippets.rs      # Penyimpanan template balasan cepat & serializer JS aman
-│   ├── platform.rs      # Per-profile mutex/event, DWM Dark Titlebar, DisplayAffinity, Autostart
-│   ├── settings.rs      # Penyimpanan konfigurasi, lock, zoom, & geometri jendela
-│   ├── security.rs      # Parser & allowlist domain WhatsApp
-│   ├── unread.rs        # Parser jumlah pesan belum dibaca dari judul halaman
-│   └── icon.rs          # Ikon 64x64 WA x Rust & unread badge merah
-└── README.md
-```

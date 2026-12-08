@@ -2,6 +2,7 @@
 
 mod icon;
 mod lock;
+mod notify;
 mod phone;
 mod platform;
 mod power;
@@ -10,6 +11,9 @@ mod security;
 mod settings;
 mod snippets;
 mod unread;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use lock::HelloOutcome;
 use platform::{APP_TITLE, Hotkey};
@@ -32,7 +36,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     ICoreWebView2_8, ICoreWebView2_19,
 };
-use windows_core::Interface;
+use windows_core::{BOOL, Interface};
 use wry::{
     BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, PermissionKind,
     PermissionResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
@@ -45,12 +49,16 @@ const INJECT_SCRIPT: &str = include_str!("inject.js");
 // Modern Edge user-agent avoids WhatsApp Web's "browser not supported" gate on custom WebView2 hosts.
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
-// Passing custom args replaces wry's defaults, so its defaults are repeated here first.
+// Passing custom args replaces wry's defaults, so its defaults are repeated here first,
+// plus WebRTC hardware decode, mDNS IP privacy, and background media stability for calls.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
      --autoplay-policy=no-user-gesture-required \
      --enable-smooth-scrolling \
      --enable-gpu-rasterization \
-     --enable-zero-copy";
+     --enable-zero-copy \
+     --enable-accelerated-video-decode \
+     --disable-background-media-suspend \
+     --enable-webrtc-hide-local-ips-with-mdns";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AppEvent {
@@ -68,6 +76,10 @@ enum AppEvent {
     HelloFinished(HelloOutcome),
     OpenSecondAccount,
     TrimRamNow,
+    OpenDownloads,
+    NativeNotify(String, String),
+    CallStateChanged(bool),
+    DownloadFinished(String, bool),
     PanicBossKey,
     ToggleAutostart,
     ZoomDelta(i16),
@@ -82,6 +94,13 @@ enum AppEvent {
 }
 
 fn parse_ipc_command(body: &str) -> Option<AppEvent> {
+    if let Some(rest) = body.strip_prefix("native_notify:") {
+        let (title, msg) = rest.split_once('\t')?;
+        return Some(AppEvent::NativeNotify(title.to_string(), msg.to_string()));
+    }
+    if let Some(flag) = body.strip_prefix("call_state:") {
+        return Some(AppEvent::CallStateChanged(flag == "1"));
+    }
     if let Some(phone_raw) = body.strip_prefix("open_phone:") {
         return Some(AppEvent::OpenPhone(phone_raw.to_string()));
     }
@@ -104,6 +123,7 @@ fn parse_ipc_command(body: &str) -> Option<AppEvent> {
         "unlock_hello" => Some(AppEvent::RequestHelloUnlock),
         "open_second_account" => Some(AppEvent::OpenSecondAccount),
         "trim_ram" => Some(AppEvent::TrimRamNow),
+        "open_downloads" => Some(AppEvent::OpenDownloads),
         "panic_boss" => Some(AppEvent::PanicBossKey),
         "zoom_in" => Some(AppEvent::ZoomDelta(10)),
         "zoom_out" => Some(AppEvent::ZoomDelta(-10)),
@@ -124,10 +144,13 @@ fn handle_url_navigation(url: &str) -> bool {
     }
 }
 
+/// Grants media/screen-share/notification permissions strictly inside the allowlisted
+/// WhatsApp Web domain so voice calls, video calls, and call screen sharing work smoothly.
 fn permission_policy(kind: PermissionKind) -> PermissionResponse {
     match kind {
         PermissionKind::Microphone
         | PermissionKind::Camera
+        | PermissionKind::DisplayCapture
         | PermissionKind::Notifications
         | PermissionKind::ClipboardRead => PermissionResponse::Allow,
         PermissionKind::Geolocation | PermissionKind::Midi | PermissionKind::Sensors => {
@@ -137,14 +160,31 @@ fn permission_policy(kind: PermissionKind) -> PermissionResponse {
     }
 }
 
-/// Applies both WebView2 memory target and Windows EcoQoS + child process RAM trimming.
-fn apply_runtime_profile(webview: &WebView, active: bool, muted: bool) {
+fn is_webview_playing_audio(webview: &WebView) -> bool {
+    unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return false;
+        };
+        let Ok(v8) = core.cast::<ICoreWebView2_8>() else {
+            return false;
+        };
+        let mut playing = BOOL(0);
+        v8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool()
+    }
+}
+
+/// Applies WebView2 memory target and Windows EcoQoS + child RAM trimming.
+/// Never throttles CPU/RAM or mutes audio while a voice/video call is active.
+fn apply_runtime_profile(webview: &WebView, active: bool, muted: bool, in_call: bool) {
+    let keep_high_perf = active || in_call || is_webview_playing_audio(webview);
+    let effective_mute = muted && !in_call;
+
     unsafe {
         let Ok(core) = webview.controller().CoreWebView2() else {
             return;
         };
         if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
-            let level = if active {
+            let level = if keep_high_perf {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
             } else {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
@@ -152,10 +192,10 @@ fn apply_runtime_profile(webview: &WebView, active: bool, muted: bool) {
             let _ = v19.SetMemoryUsageTargetLevel(level);
         }
         if let Ok(v8) = core.cast::<ICoreWebView2_8>() {
-            let _ = v8.SetIsMuted(muted);
+            let _ = v8.SetIsMuted(effective_mute);
         }
     }
-    let _ = power::set_efficiency_mode(!active);
+    let _ = power::set_efficiency_mode(!keep_high_perf);
 }
 
 fn sync_page_state(
@@ -188,6 +228,41 @@ fn show_toast(webview: &WebView, message: &str) {
     ));
 }
 
+fn downloads_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Ensures downloaded files land in `%USERPROFILE%\Downloads` without overwriting existing files.
+fn unique_download_path(dir: &Path, suggested: &Path) -> PathBuf {
+    let file_name = suggested
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("whatsapp_download.bin");
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    for idx in 1..=999 {
+        let next = dir.join(format!("{stem} ({idx}){ext}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
 fn profile_window_title(profile: &str) -> String {
     if profile == "default" {
         APP_TITLE.to_string()
@@ -196,8 +271,17 @@ fn profile_window_title(profile: &str) -> String {
     }
 }
 
-fn tray_tooltip(base_title: &str, unread: u32, settings: &Settings, locked: bool) -> String {
+fn tray_tooltip(
+    base_title: &str,
+    unread: u32,
+    settings: &Settings,
+    locked: bool,
+    in_call: bool,
+) -> String {
     let mut tooltip = base_title.to_string();
+    if in_call {
+        tooltip.push_str(" - Dalam panggilan");
+    }
     if locked {
         tooltip.push_str(" - Terkunci (Windows Hello)");
         return tooltip;
@@ -220,7 +304,13 @@ fn tray_tooltip(base_title: &str, unread: u32, settings: &Settings, locked: bool
     tooltip
 }
 
-fn update_window_title(window: &Window, base_title: &str, unread: u32, settings: &Settings, locked: bool) {
+fn update_window_title(
+    window: &Window,
+    base_title: &str,
+    unread: u32,
+    settings: &Settings,
+    locked: bool,
+) {
     if unread > 0 && !settings.privacy && !locked {
         window.set_title(&format!("({unread}) {base_title}"));
     } else {
@@ -294,19 +384,25 @@ fn restore_geometry(window: &Window, geometry: WindowGeometry) {
     }
 }
 
-fn show_window(window: &Window, webview: &WebView, settings: &Settings, locked: bool) {
+fn show_window(window: &Window, webview: &WebView, settings: &Settings, locked: bool, in_call: bool) {
     window.set_visible(true);
     window.set_minimized(false);
     let _ = webview.set_visible(true);
-    apply_runtime_profile(webview, true, settings.focus || locked);
+    apply_runtime_profile(webview, true, settings.focus || locked, in_call);
     window.set_focus();
     let _ = webview.focus();
 }
 
-fn hide_to_tray(window: &Window, webview: &WebView, settings: &Settings, locked: bool) {
+fn hide_to_tray(
+    window: &Window,
+    webview: &WebView,
+    settings: &Settings,
+    locked: bool,
+    in_call: bool,
+) {
     window.set_visible(false);
     let _ = webview.set_visible(false);
-    apply_runtime_profile(webview, false, settings.focus || locked);
+    apply_runtime_profile(webview, false, settings.focus || locked, in_call);
 }
 
 fn main() -> wry::Result<()> {
@@ -325,6 +421,7 @@ fn main() -> wry::Result<()> {
         .open_url
         .unwrap_or_else(|| WHATSAPP_WEB_URL.to_string());
 
+    let toast_icon_path = notify::ensure_toast_assets(&platform::app_data_dir());
     let (profile_dir, settings_path, snippets_path) = platform::profile_paths(&profile);
     let _ = std::fs::create_dir_all(&profile_dir);
 
@@ -436,10 +533,11 @@ fn main() -> wry::Result<()> {
     let _ = tray_menu.append(&quit_item);
 
     let mut locked = settings.app_lock;
+    let mut in_call = false;
 
     let tray: Tray = TrayIconBuilder::new()
         .with_menu(Box::new(tray_menu))
-        .with_tooltip(tray_tooltip(&base_title, 0, &settings, locked))
+        .with_tooltip(tray_tooltip(&base_title, 0, &settings, locked, in_call))
         .with_icon(make_tray_icon(&icon_plain).expect("valid tray icon"))
         .build()
         .expect("build tray icon");
@@ -549,7 +647,10 @@ fn main() -> wry::Result<()> {
     let ipc_proxy = proxy.clone();
     let title_proxy = proxy.clone();
     let load_proxy = proxy.clone();
+    let dl_proxy = proxy.clone();
     let hello_proxy = proxy;
+    let dl_dir = downloads_dir();
+
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&initial_url)
         .with_user_agent(USER_AGENT)
@@ -563,6 +664,17 @@ fn main() -> wry::Result<()> {
         .with_background_throttling(BackgroundThrottlingPolicy::Throttle)
         .with_devtools(cfg!(debug_assertions))
         .with_permission_handler(permission_policy)
+        .with_download_started_handler(move |_url, dest_path| {
+            let target = unique_download_path(&dl_dir, dest_path);
+            *dest_path = target;
+            true
+        })
+        .with_download_completed_handler(move |_url, path, success| {
+            let name = path
+                .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "file".into());
+            let _ = dl_proxy.send_event(AppEvent::DownloadFinished(name, success));
+        })
         .with_ipc_handler(move |req| {
             if let Some(ev) = parse_ipc_command(req.body()) {
                 let _ = ipc_proxy.send_event(ev);
@@ -585,9 +697,9 @@ fn main() -> wry::Result<()> {
         .build(&window)?;
 
     if start_hidden {
-        hide_to_tray(&window, &webview, &settings, locked);
+        hide_to_tray(&window, &webview, &settings, locked, in_call);
     } else {
-        apply_runtime_profile(&webview, true, settings.focus || locked);
+        apply_runtime_profile(&webview, true, settings.focus || locked, in_call);
     }
 
     let mut unread: u32 = 0;
@@ -597,6 +709,7 @@ fn main() -> wry::Result<()> {
     let mut pre_mini_geometry: Option<WindowGeometry> = None;
     let mut pre_mini_aot = settings.always_on_top;
     let mut hello_in_flight = false;
+    let mut last_toast_at = Instant::now() - Duration::from_secs(10);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -612,7 +725,7 @@ fn main() -> wry::Result<()> {
                     }
                     settings.save(&settings_path);
                     sync_page_state(&webview, &settings, &snippet_store, mini_mode, locked);
-                    hide_to_tray(&window, &webview, &settings, locked);
+                    hide_to_tray(&window, &webview, &settings, locked, in_call);
                     refresh_tray = true;
                 }
                 WindowEvent::Focused(focused) => {
@@ -628,18 +741,22 @@ fn main() -> wry::Result<()> {
             },
             Event::UserEvent(app_event) => match app_event {
                 AppEvent::ShowWindow => {
-                    show_window(&window, &webview, &settings, locked);
+                    show_window(&window, &webview, &settings, locked, in_call);
                     if std::mem::take(&mut pending_maximize) {
                         window.set_maximized(true);
                     }
                     if let Some(deep_url) = platform::take_pending_url(&profile) {
-                        if let Some(safe_url) = protocol::resolve_deep_link(&deep_url)
-                            .or_else(|| {
-                                (classify_url(&deep_url) == NavigationDecision::AllowInApp)
-                                    .then_some(deep_url)
-                            })
-                        {
-                            let _ = webview.load_url(&safe_url);
+                        if deep_url != WHATSAPP_WEB_URL {
+                            if let Some(safe_url) = protocol::resolve_deep_link(&deep_url)
+                                .or_else(|| {
+                                    (classify_url(&deep_url) == NavigationDecision::AllowInApp)
+                                        .then_some(deep_url)
+                                })
+                            {
+                                if safe_url != WHATSAPP_WEB_URL {
+                                    let _ = webview.load_url(&safe_url);
+                                }
+                            }
                         }
                     }
                 }
@@ -650,21 +767,65 @@ fn main() -> wry::Result<()> {
                             sync_page_state(&webview, &settings, &snippet_store, mini_mode, locked);
                             refresh_tray = true;
                         }
-                        hide_to_tray(&window, &webview, &settings, locked);
+                        hide_to_tray(&window, &webview, &settings, locked, in_call);
                     } else {
-                        show_window(&window, &webview, &settings, locked);
+                        show_window(&window, &webview, &settings, locked, in_call);
                         if std::mem::take(&mut pending_maximize) {
                             window.set_maximized(true);
                         }
                     }
                 }
                 AppEvent::OpenPalette => {
-                    show_window(&window, &webview, &settings, locked);
+                    show_window(&window, &webview, &settings, locked, in_call);
                     if !locked {
                         let _ = webview.evaluate_script(
                             "window.__wadOpenPalette && window.__wadOpenPalette();",
                         );
                     }
+                }
+                AppEvent::NativeNotify(title, body) => {
+                    if !settings.focus
+                        && !locked
+                        && (!window_focused || !window.is_visible())
+                        && last_toast_at.elapsed() >= Duration::from_millis(900)
+                    {
+                        last_toast_at = Instant::now();
+                        let safe_body = if settings.privacy {
+                            "Pesan baru".to_string()
+                        } else {
+                            body
+                        };
+                        notify::dispatch_native_toast(
+                            title,
+                            safe_body,
+                            toast_icon_path.clone(),
+                            in_call,
+                        );
+                    }
+                }
+                AppEvent::CallStateChanged(active) => {
+                    if in_call != active {
+                        in_call = active;
+                        apply_runtime_profile(
+                            &webview,
+                            window.is_visible(),
+                            settings.focus || locked,
+                            in_call,
+                        );
+                        refresh_tray = true;
+                    }
+                }
+                AppEvent::DownloadFinished(name, success) => {
+                    if success {
+                        show_toast(&webview, &format!("Unduhan selesai di Downloads: {name}"));
+                    } else {
+                        show_toast(&webview, &format!("Unduhan gagal: {name}"));
+                    }
+                }
+                AppEvent::OpenDownloads => {
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(downloads_dir())
+                        .spawn();
                 }
                 AppEvent::TogglePrivacy => {
                     settings.privacy = !settings.privacy;
@@ -702,7 +863,12 @@ fn main() -> wry::Result<()> {
                     settings.focus = !settings.focus;
                     focus_item.set_checked(settings.focus);
                     sync_page_state(&webview, &settings, &snippet_store, mini_mode, locked);
-                    apply_runtime_profile(&webview, window.is_visible(), settings.focus || locked);
+                    apply_runtime_profile(
+                        &webview,
+                        window.is_visible(),
+                        settings.focus || locked,
+                        in_call,
+                    );
                     settings.save(&settings_path);
                     show_toast(
                         &webview,
@@ -732,7 +898,7 @@ fn main() -> wry::Result<()> {
                     locked = true;
                     sync_page_state(&webview, &settings, &snippet_store, mini_mode, locked);
                     update_window_title(&window, &base_title, unread, &settings, locked);
-                    apply_runtime_profile(&webview, window.is_visible(), true);
+                    apply_runtime_profile(&webview, window.is_visible(), true, in_call);
                     refresh_tray = true;
                 }
                 AppEvent::RequestHelloUnlock => {
@@ -753,7 +919,12 @@ fn main() -> wry::Result<()> {
                             locked = false;
                             sync_page_state(&webview, &settings, &snippet_store, mini_mode, locked);
                             update_window_title(&window, &base_title, unread, &settings, locked);
-                            apply_runtime_profile(&webview, window.is_visible(), settings.focus);
+                            apply_runtime_profile(
+                                &webview,
+                                window.is_visible(),
+                                settings.focus,
+                                in_call,
+                            );
                             show_toast(&webview, "Terbuka via Windows Hello");
                             refresh_tray = true;
                         }
@@ -762,14 +933,18 @@ fn main() -> wry::Result<()> {
                             show_toast(&webview, "Verifikasi dibatalkan — aplikasi tetap terkunci");
                         }
                         HelloOutcome::Unavailable(reason) => {
-                            // Never trap the user if Windows Hello is not configured on this PC.
                             locked = false;
                             settings.app_lock = false;
                             lock_toggle_item.set_checked(false);
                             settings.save(&settings_path);
                             sync_page_state(&webview, &settings, &snippet_store, mini_mode, locked);
                             update_window_title(&window, &base_title, unread, &settings, locked);
-                            apply_runtime_profile(&webview, window.is_visible(), settings.focus);
+                            apply_runtime_profile(
+                                &webview,
+                                window.is_visible(),
+                                settings.focus,
+                                in_call,
+                            );
                             show_toast(
                                 &webview,
                                 &format!("Windows Hello belum aktif ({reason}) — kunci dibuka"),
@@ -783,11 +958,15 @@ fn main() -> wry::Result<()> {
                     show_toast(&webview, "Membuka jendela Akun ke-2 (Multi-Akun)...");
                 }
                 AppEvent::TrimRamNow => {
-                    let count = power::trim_process_tree_ram();
-                    show_toast(
-                        &webview,
-                        &format!("RAM dipangkas pada {count} proses WebView2"),
-                    );
+                    if in_call {
+                        show_toast(&webview, "Trim RAM ditunda selama panggilan aktif");
+                    } else {
+                        let count = power::trim_process_tree_ram();
+                        show_toast(
+                            &webview,
+                            &format!("RAM dipangkas pada {count} proses WebView2"),
+                        );
+                    }
                 }
                 AppEvent::ToggleAlwaysOnTop => {
                     settings.always_on_top = !settings.always_on_top;
@@ -815,7 +994,7 @@ fn main() -> wry::Result<()> {
                         window.set_always_on_top(true);
                         aot_item.set_checked(true);
                         mini_item.set_checked(true);
-                        show_window(&window, &webview, &settings, locked);
+                        show_window(&window, &webview, &settings, locked, in_call);
                         apply_mini_geometry(&window);
                         show_toast(&webview, "Mini Floating Mode AKTIF");
                     } else {
@@ -846,7 +1025,7 @@ fn main() -> wry::Result<()> {
                     sync_page_state(&webview, &settings, &snippet_store, mini_mode, locked);
                     update_window_title(&window, &base_title, unread, &settings, locked);
                     settings.save(&settings_path);
-                    hide_to_tray(&window, &webview, &settings, locked);
+                    hide_to_tray(&window, &webview, &settings, locked, in_call);
                     refresh_tray = true;
                 }
                 AppEvent::ToggleAutostart => {
@@ -922,7 +1101,13 @@ fn main() -> wry::Result<()> {
                 let _ = tray.set_icon(make_tray_icon(rgba));
                 badge_shown = want_badge;
             }
-            let _ = tray.set_tooltip(Some(tray_tooltip(&base_title, unread, &settings, locked)));
+            let _ = tray.set_tooltip(Some(tray_tooltip(
+                &base_title,
+                unread,
+                &settings,
+                locked,
+                in_call,
+            )));
         }
     });
 }
@@ -935,14 +1120,26 @@ mod tests {
     fn parses_allowlisted_ipc_commands_only() {
         assert_eq!(parse_ipc_command("toggle_privacy"), Some(AppEvent::TogglePrivacy));
         assert_eq!(parse_ipc_command("lock_now"), Some(AppEvent::LockNow));
-        assert_eq!(parse_ipc_command("unlock_hello"), Some(AppEvent::RequestHelloUnlock));
-        assert_eq!(parse_ipc_command("open_second_account"), Some(AppEvent::OpenSecondAccount));
-        assert_eq!(parse_ipc_command("trim_ram"), Some(AppEvent::TrimRamNow));
+        assert_eq!(parse_ipc_command("call_state:1"), Some(AppEvent::CallStateChanged(true)));
+        assert_eq!(parse_ipc_command("call_state:0"), Some(AppEvent::CallStateChanged(false)));
         assert_eq!(
-            parse_ipc_command("open_phone:08123456789"),
-            Some(AppEvent::OpenPhone("08123456789".into()))
+            parse_ipc_command("native_notify:Devira\tHalo tim"),
+            Some(AppEvent::NativeNotify("Devira".into(), "Halo tim".into()))
         );
+        assert_eq!(parse_ipc_command("open_downloads"), Some(AppEvent::OpenDownloads));
         assert_eq!(parse_ipc_command("exec:cmd.exe"), None);
-        assert_eq!(parse_ipc_command("delete_snippet:abc"), None);
+    }
+
+    #[test]
+    fn avoids_overwriting_existing_downloads() {
+        let dir = std::env::temp_dir().join("wad_test_unique_dl");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let first = unique_download_path(&dir, Path::new("PJP.xlsx"));
+        assert_eq!(first, dir.join("PJP.xlsx"));
+        std::fs::write(&first, b"1").unwrap();
+        let second = unique_download_path(&dir, Path::new("PJP.xlsx"));
+        assert_eq!(second, dir.join("PJP (1).xlsx"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

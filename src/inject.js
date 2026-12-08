@@ -386,6 +386,14 @@
         },
       },
       {
+        title: 'Buka Folder Downloads',
+        sub: 'Lihat file yang baru diunduh dari WhatsApp',
+        run: () => {
+          closePalette();
+          sendIpc('open_downloads');
+        },
+      },
+      {
         title: 'Hemat RAM Sekarang (Trim Memori WebView2)',
         sub: 'Pangkas memori idle pada proses WebView2 secara instan',
         run: () => {
@@ -778,14 +786,50 @@
     onshow: null,
   });
 
-  // Proxy keeps Notification.permission / requestPermission intact for WhatsApp's checks.
+  // Track active voice/video calls via getUserMedia so Rust never throttles CPU/RAM mid-call.
+  let activeMediaStreams = 0;
+  const trackStream = (stream) => {
+    if (!stream || typeof stream.getTracks !== 'function') return;
+    const tracks = stream.getTracks();
+    if (tracks.length === 0) return;
+    activeMediaStreams += 1;
+    if (activeMediaStreams === 1) sendIpc('call_state:1');
+    let endedCount = 0;
+    const onEnded = () => {
+      endedCount += 1;
+      if (endedCount >= tracks.length) {
+        activeMediaStreams = Math.max(0, activeMediaStreams - 1);
+        if (activeMediaStreams === 0) sendIpc('call_state:0');
+      }
+    };
+    tracks.forEach((t) => t.addEventListener('ended', onEnded, { once: true }));
+  };
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+    const origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = function (...args) {
+      return origGUM(...args).then((stream) => {
+        trackStream(stream);
+        return stream;
+      });
+    };
+  }
+
+  // Reconnect toast when laptop wakes from Sleep/Hibernate and network returns.
+  window.addEventListener('online', () => {
+    showToast('Koneksi kembali aktif — menyinkronkan WhatsApp...');
+  });
+
+  // Proxy keeps Notification.permission / requestPermission intact for WhatsApp's checks
+  // while forwarding alerts to Windows Action Center Native Toast via Rust.
   window.Notification = new Proxy(NativeNotification, {
     construct(target, args) {
-      if (state.focus) return silentNotification();
-      if (state.privacy && args.length > 1 && args[1]) {
-        args = [args[0], Object.assign({}, args[1], { body: 'Pesan baru', image: undefined })];
-      }
-      return Reflect.construct(target, args);
+      if (state.focus || state.locked) return silentNotification();
+      const rawTitle = String(args[0] || 'WhatsApp');
+      const rawBody = args.length > 1 && args[1] && args[1].body ? String(args[1].body) : 'Pesan baru';
+      const safeTitle = rawTitle.replace(/[\r\n\t]+/g, ' ').slice(0, 100);
+      const safeBody = (state.privacy ? 'Pesan baru' : rawBody).replace(/[\r\n\t]+/g, ' ').slice(0, 220);
+      sendIpc(`native_notify:${safeTitle}\t${safeBody}`);
+      return silentNotification();
     },
   });
 })();
