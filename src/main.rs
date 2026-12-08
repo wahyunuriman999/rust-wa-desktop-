@@ -13,10 +13,12 @@ use tao::{
     window::{Icon as WindowIcon, WindowBuilder},
 };
 use tray_icon::{
-    Icon as TrayIcon, MouseButton, TrayIconBuilder, TrayIconEvent,
+    Icon as TrayIcon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
+use wry::{BackgroundThrottlingPolicy, NewWindowResponse, WebContext, WebViewBuilder};
 
 const WHATSAPP_WEB_URL: &str = "https://web.whatsapp.com/";
 
@@ -103,6 +105,7 @@ fn main() -> wry::Result<()> {
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
             ..
         } = event
         {
@@ -110,18 +113,33 @@ fn main() -> wry::Result<()> {
         }
     }));
 
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+    let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(WHATSAPP_WEB_URL)
         .with_user_agent(USER_AGENT)
+        .with_background_color((17, 27, 33, 255))
         .with_autoplay(true)
         .with_clipboard(true)
+        .with_accept_first_mouse(true)
+        .with_focused(true)
+        .with_back_forward_navigation_gestures(false)
+        .with_background_throttling(BackgroundThrottlingPolicy::Throttle)
         .with_devtools(cfg!(debug_assertions))
         .with_navigation_handler(|url| handle_url_navigation(&url))
         .with_new_window_req_handler(|url, _features| {
             let _ = handle_url_navigation(&url);
             NewWindowResponse::Deny
-        })
-        .build(&window)?;
+        });
+
+    #[cfg(windows)]
+    let builder = builder.with_additional_browser_args(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --autoplay-policy=no-user-gesture-required \
+         --enable-smooth-scrolling \
+         --enable-gpu-rasterization \
+         --enable-zero-copy",
+    );
+
+    let webview = builder.build(&window)?;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -134,10 +152,17 @@ fn main() -> wry::Result<()> {
                 // Hide to system tray instead of exiting for instant resume without cold-starting WebView2.
                 window.set_visible(false);
             }
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } => {
+                let _ = webview.focus();
+            }
             Event::UserEvent(AppEvent::ShowWindow) => {
                 window.set_visible(true);
                 window.set_minimized(false);
                 window.set_focus();
+                let _ = webview.focus();
             }
             Event::UserEvent(AppEvent::Reload) => {
                 let _ = webview.load_url(WHATSAPP_WEB_URL);
