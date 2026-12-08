@@ -9,6 +9,7 @@ Get-Process -Name "wa-desktop-rust" -ErrorAction SilentlyContinue | Stop-Process
 Start-Sleep -Milliseconds 500
 
 Remove-ItemProperty -Path $RunKey -Name "WaDesktopRust" -ErrorAction SilentlyContinue
+Remove-Item -Path "HKCU:\Software\Classes\whatsapp" -Recurse -Force -ErrorAction SilentlyContinue
 if (Test-Path $DesktopShortcut) { Remove-Item $DesktopShortcut -Force }
 if (Test-Path $StartShortcut) { Remove-Item $StartShortcut -Force }
 if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }

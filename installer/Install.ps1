@@ -45,8 +45,17 @@ try {
 # Start with Windows, minimized to the tray. Toggle later from the tray menu.
 Set-ItemProperty -Path $RunKey -Name "WaDesktopRust" -Value "`"$ExePath`" --minimized"
 
+# Register per-user whatsapp:// protocol handler so clicking wa links opens this Rust app.
+$ProtoRoot = "HKCU:\Software\Classes\whatsapp"
+New-Item -Path "$ProtoRoot\shell\open\command" -Force | Out-Null
+Set-ItemProperty -Path $ProtoRoot -Name "(Default)" -Value "URL:WhatsApp Protocol"
+Set-ItemProperty -Path $ProtoRoot -Name "URL Protocol" -Value ""
+New-Item -Path "$ProtoRoot\DefaultIcon" -Force | Out-Null
+Set-ItemProperty -Path "$ProtoRoot\DefaultIcon" -Name "(Default)" -Value "`"$ExePath`",0"
+Set-ItemProperty -Path "$ProtoRoot\shell\open\command" -Name "(Default)" -Value "`"$ExePath`" `"%1`""
+
 Write-Host "Berhasil dipasang ke: $InstallDir" -ForegroundColor Cyan
-Write-Host "Shortcut dibuat di Desktop dan Start Menu." -ForegroundColor Cyan
+Write-Host "Shortcut dibuat di Desktop & Start Menu, protokol whatsapp:// terdaftar." -ForegroundColor Cyan
 Write-Host "Aplikasi akan terbuka otomatis (di system tray) setiap Windows menyala." -ForegroundColor Cyan
 
 Start-Process -FilePath $ExePath -WorkingDirectory $InstallDir

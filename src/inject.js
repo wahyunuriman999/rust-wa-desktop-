@@ -10,11 +10,15 @@
     aot: false,
     captureShield: false,
     mini: false,
+    locked: false,
+    appLock: false,
     zoom: 100,
     snippets: [],
   };
 
   let overlay = null;
+  let lockOverlay = null;
+  let lockMsgEl = null;
   let searchInput = null;
   let listEl = null;
   let addForm = null;
@@ -238,6 +242,35 @@
       opacity: 1;
       transform: translateY(0);
     }
+    #wad-lock-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483646;
+      background: #111b21;
+      color: #e9edef;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      text-align: center;
+      padding: 24px;
+    }
+    #wad-lock-screen.open { display: flex; }
+    #wad-lock-badge {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      background: #182229;
+      border: 2px solid #00a884;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+    }
+    #wad-lock-title { font-size: 18px; font-weight: 600; }
+    #wad-lock-sub { font-size: 13px; color: #8696a0; max-width: 340px; }
   `;
 
   const applyPrivacyClass = () => {
@@ -332,6 +365,33 @@
         pill: state.mini ? 'ON' : 'OFF',
         pillOn: state.mini,
         run: () => sendIpc('toggle_mini'),
+      },
+      {
+        title: 'Kunci Aplikasi Sekarang (Windows Hello)',
+        sub: 'Tutup layar dan buka kembali dengan sidik jari, wajah, atau PIN Windows',
+        pill: state.appLock ? 'ON' : 'OFF',
+        pillOn: state.appLock,
+        kbd: 'Ctrl+Alt+L',
+        run: () => {
+          closePalette();
+          sendIpc('lock_now');
+        },
+      },
+      {
+        title: 'Buka Akun ke-2 (Multi-Akun)',
+        sub: 'Jalankan akun WhatsApp kedua di jendela terpisah dengan runtime bersama',
+        run: () => {
+          closePalette();
+          sendIpc('open_second_account');
+        },
+      },
+      {
+        title: 'Hemat RAM Sekarang (Trim Memori WebView2)',
+        sub: 'Pangkas memori idle pada proses WebView2 secara instan',
+        run: () => {
+          closePalette();
+          sendIpc('trim_ram');
+        },
       },
       {
         title: 'Boss Panic Hide',
@@ -619,6 +679,32 @@
     toastEl = document.createElement('div');
     toastEl.id = 'wad-toast';
     document.body.appendChild(toastEl);
+
+    lockOverlay = document.createElement('div');
+    lockOverlay.id = 'wad-lock-screen';
+    const badge = document.createElement('div');
+    badge.id = 'wad-lock-badge';
+    badge.textContent = '🔒';
+    const lTitle = document.createElement('div');
+    lTitle.id = 'wad-lock-title';
+    lTitle.textContent = 'WhatsApp Desktop Terkunci';
+    lockMsgEl = document.createElement('div');
+    lockMsgEl.id = 'wad-lock-sub';
+    lockMsgEl.textContent = 'Verifikasi dengan Windows Hello (sidik jari / wajah / PIN) untuk melanjutkan.';
+    const unlockBtn = document.createElement('button');
+    unlockBtn.type = 'button';
+    unlockBtn.className = 'wad-btn primary';
+    unlockBtn.style.padding = '9px 18px';
+    unlockBtn.textContent = 'Buka dengan Windows Hello';
+    unlockBtn.addEventListener('click', () => {
+      if (lockMsgEl) lockMsgEl.textContent = 'Meminta verifikasi Windows Hello...';
+      sendIpc('unlock_hello');
+    });
+    lockOverlay.appendChild(badge);
+    lockOverlay.appendChild(lTitle);
+    lockOverlay.appendChild(lockMsgEl);
+    lockOverlay.appendChild(unlockBtn);
+    document.body.appendChild(lockOverlay);
   };
 
   if (document.readyState === 'loading') {
@@ -661,6 +747,12 @@
     if (document.readyState !== 'loading') {
       ensureUi();
       applyPrivacyClass();
+      if (lockOverlay) {
+        lockOverlay.classList.toggle('open', Boolean(state.locked));
+        if (state.locked && lockMsgEl) {
+          lockMsgEl.textContent = 'Verifikasi dengan Windows Hello (sidik jari / wajah / PIN) untuk melanjutkan.';
+        }
+      }
       if (overlay && overlay.classList.contains('open')) {
         renderList();
       }

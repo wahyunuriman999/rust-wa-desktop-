@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::process::Command;
 
 use url::Url;
 use windows_sys::Win32::Foundation::{
@@ -28,8 +29,6 @@ pub const APP_TITLE: &str = "WhatsApp Desktop";
 /// Passed by the Windows "Run" entry so a boot-time launch goes straight to the tray.
 pub const AUTOSTART_ARG: &str = "--minimized";
 
-const MUTEX_NAME: &str = "Local\\WaDesktopRust_SingleInstance_v1";
-const SHOW_EVENT_NAME: &str = "Local\\WaDesktopRust_ShowWindow_v1";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "WaDesktopRust";
 
@@ -37,6 +36,7 @@ const HOTKEY_TOGGLE_WINDOW: i32 = 1;
 const HOTKEY_TOGGLE_PRIVACY: i32 = 2;
 const HOTKEY_TOGGLE_AOT: i32 = 3;
 const HOTKEY_PANIC_BOSS: i32 = 4;
+const HOTKEY_LOCK_APP: i32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hotkey {
@@ -44,6 +44,7 @@ pub enum Hotkey {
     TogglePrivacy,
     ToggleAlwaysOnTop,
     PanicBossKey,
+    LockApp,
 }
 
 pub struct SingleInstanceGuard {
@@ -67,15 +68,44 @@ fn to_wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-/// Returns `None` when another instance already owns the mutex. In that case the running
-/// instance is asked to show itself through a named event, which also works while it sits
-/// hidden in the tray.
-pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
-    let name = to_wide(MUTEX_NAME);
+fn mutex_name_for(profile: &str) -> String {
+    if profile == "default" {
+        "Local\\WaDesktopRust_SingleInstance_v1".into()
+    } else {
+        format!("Local\\WaDesktopRust_SingleInstance_v1_{profile}")
+    }
+}
+
+fn show_event_name_for(profile: &str) -> String {
+    if profile == "default" {
+        "Local\\WaDesktopRust_ShowWindow_v1".into()
+    } else {
+        format!("Local\\WaDesktopRust_ShowWindow_v1_{profile}")
+    }
+}
+
+pub fn pending_url_path(profile: &str) -> PathBuf {
+    app_data_dir().join(format!("pending_url_{profile}.txt"))
+}
+
+/// Acquires a per-profile mutex. If another instance of this profile is already running,
+/// writes any incoming `whatsapp://` URL to a handoff file and signals the live instance.
+pub fn acquire_single_instance(
+    profile: &str,
+    pending_url: Option<&str>,
+) -> Option<SingleInstanceGuard> {
+    let name = to_wide(&mutex_name_for(profile));
     let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
 
     if !handle.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        signal_running_instance();
+        if let Some(url) = pending_url {
+            let path = pending_url_path(profile);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&path, url);
+        }
+        signal_running_instance(profile);
         unsafe {
             CloseHandle(handle);
         }
@@ -85,8 +115,8 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     Some(SingleInstanceGuard { handle })
 }
 
-fn signal_running_instance() {
-    let name = to_wide(SHOW_EVENT_NAME);
+fn signal_running_instance(profile: &str) {
+    let name = to_wide(&show_event_name_for(profile));
     unsafe {
         let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
         if !event.is_null() {
@@ -96,9 +126,21 @@ fn signal_running_instance() {
     }
 }
 
-pub fn spawn_show_listener(on_show: impl Fn() + Send + 'static) {
+pub fn take_pending_url(profile: &str) -> Option<String> {
+    let path = pending_url_path(profile);
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn spawn_show_listener(profile: String, on_show: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
-        let name = to_wide(SHOW_EVENT_NAME);
+        let name = to_wide(&show_event_name_for(&profile));
         let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
         if event.is_null() {
             return;
@@ -118,6 +160,7 @@ pub fn spawn_hotkey_listener(on_hotkey: impl Fn(Hotkey) + Send + 'static) {
         RegisterHotKey(std::ptr::null_mut(), HOTKEY_TOGGLE_PRIVACY, mods, u32::from(b'P'));
         RegisterHotKey(std::ptr::null_mut(), HOTKEY_TOGGLE_AOT, mods, u32::from(b'T'));
         RegisterHotKey(std::ptr::null_mut(), HOTKEY_PANIC_BOSS, mods, u32::from(b'X'));
+        RegisterHotKey(std::ptr::null_mut(), HOTKEY_LOCK_APP, mods, u32::from(b'L'));
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -129,10 +172,18 @@ pub fn spawn_hotkey_listener(on_hotkey: impl Fn(Hotkey) + Send + 'static) {
                 HOTKEY_TOGGLE_PRIVACY => on_hotkey(Hotkey::TogglePrivacy),
                 HOTKEY_TOGGLE_AOT => on_hotkey(Hotkey::ToggleAlwaysOnTop),
                 HOTKEY_PANIC_BOSS => on_hotkey(Hotkey::PanicBossKey),
+                HOTKEY_LOCK_APP => on_hotkey(Hotkey::LockApp),
                 _ => {}
             }
         }
     });
+}
+
+/// Launches an isolated secondary account profile in its own lightweight window.
+pub fn spawn_secondary_account(profile: &str) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).args(["--profile", profile]).spawn();
+    }
 }
 
 /// Excludes the window from screen capture (Zoom, Meet, Discord, OBS, Snipping Tool)
@@ -247,10 +298,30 @@ pub fn open_external_url(raw: &str) {
     }
 }
 
-/// `%LOCALAPPDATA%\WaDesktopRust`, holding the WebView2 profile, settings, and snippets.
+/// `%LOCALAPPDATA%\WaDesktopRust`, holding profiles, settings, and snippets.
 pub fn app_data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("WaDesktopRust")
+}
+
+/// Returns `(webview_profile_dir, settings_path, snippets_path)` for the given account profile.
+/// The `"default"` profile preserves the original paths so existing logins stay intact.
+pub fn profile_paths(profile: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let base = app_data_dir();
+    if profile == "default" {
+        (
+            base.join("profile"),
+            base.join("settings.conf"),
+            base.join("snippets.conf"),
+        )
+    } else {
+        let dir = base.join("profiles").join(profile);
+        (
+            dir.join("profile"),
+            dir.join("settings.conf"),
+            dir.join("snippets.conf"),
+        )
+    }
 }

@@ -15,6 +15,7 @@ pub struct Settings {
     pub focus: bool,
     pub always_on_top: bool,
     pub capture_shield: bool,
+    pub app_lock: bool,
     pub zoom_percent: u16,
     pub window: Option<WindowGeometry>,
 }
@@ -31,6 +32,7 @@ impl Default for Settings {
             focus: false,
             always_on_top: false,
             capture_shield: false,
+            app_lock: false,
             zoom_percent: DEFAULT_ZOOM_PERCENT,
             window: None,
         }
@@ -75,6 +77,7 @@ impl Settings {
                 "focus" => settings.focus = value == "1",
                 "always_on_top" => settings.always_on_top = value == "1",
                 "capture_shield" => settings.capture_shield = value == "1",
+                "app_lock" => settings.app_lock = value == "1",
                 "zoom_percent" => {
                     if let Ok(z) = value.parse::<u16>() {
                         settings.set_zoom_percent(z);
@@ -107,11 +110,12 @@ impl Settings {
     pub fn serialize(&self) -> String {
         let flag = |b: bool| if b { "1" } else { "0" };
         let mut out = format!(
-            "privacy={}\nfocus={}\nalways_on_top={}\ncapture_shield={}\nzoom_percent={}\n",
+            "privacy={}\nfocus={}\nalways_on_top={}\ncapture_shield={}\napp_lock={}\nzoom_percent={}\n",
             flag(self.privacy),
             flag(self.focus),
             flag(self.always_on_top),
             flag(self.capture_shield),
+            flag(self.app_lock),
             self.zoom_percent
         );
         if let Some(g) = self.window {
@@ -139,6 +143,7 @@ mod tests {
             focus: false,
             always_on_top: true,
             capture_shield: true,
+            app_lock: true,
             zoom_percent: 115,
             window: Some(WindowGeometry {
                 x: -8,
