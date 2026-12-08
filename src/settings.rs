@@ -1,0 +1,123 @@
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub privacy: bool,
+    pub focus: bool,
+    pub window: Option<WindowGeometry>,
+}
+
+const MIN_RESTORE_SIZE: u32 = 200;
+
+impl Settings {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .map(|text| Self::parse(&text))
+            .unwrap_or_default()
+    }
+
+    /// Writes through a temp file so a crash mid-write never leaves a truncated config.
+    pub fn save(&self, path: &Path) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, self.serialize()).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let mut settings = Settings::default();
+        let (mut x, mut y, mut w, mut h) = (None, None, None, None);
+        let mut maximized = false;
+
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "privacy" => settings.privacy = value == "1",
+                "focus" => settings.focus = value == "1",
+                "window.x" => x = value.parse::<i32>().ok(),
+                "window.y" => y = value.parse::<i32>().ok(),
+                "window.width" => w = value.parse::<u32>().ok(),
+                "window.height" => h = value.parse::<u32>().ok(),
+                "window.maximized" => maximized = value == "1",
+                _ => {}
+            }
+        }
+
+        if let (Some(x), Some(y), Some(width), Some(height)) = (x, y, w, h) {
+            if width >= MIN_RESTORE_SIZE && height >= MIN_RESTORE_SIZE {
+                settings.window = Some(WindowGeometry {
+                    x,
+                    y,
+                    width,
+                    height,
+                    maximized,
+                });
+            }
+        }
+
+        settings
+    }
+
+    pub fn serialize(&self) -> String {
+        let flag = |b: bool| if b { "1" } else { "0" };
+        let mut out = format!("privacy={}\nfocus={}\n", flag(self.privacy), flag(self.focus));
+        if let Some(g) = self.window {
+            out.push_str(&format!(
+                "window.x={}\nwindow.y={}\nwindow.width={}\nwindow.height={}\nwindow.maximized={}\n",
+                g.x,
+                g.y,
+                g.width,
+                g.height,
+                flag(g.maximized)
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_all_fields() {
+        let original = Settings {
+            privacy: true,
+            focus: false,
+            window: Some(WindowGeometry {
+                x: -8,
+                y: 40,
+                width: 1280,
+                height: 800,
+                maximized: true,
+            }),
+        };
+        assert_eq!(Settings::parse(&original.serialize()), original);
+    }
+
+    #[test]
+    fn ignores_garbage_and_tiny_windows() {
+        let parsed = Settings::parse(
+            "nonsense\nprivacy=1\nwindow.x=10\nwindow.y=10\nwindow.width=50\nwindow.height=50\n",
+        );
+        assert!(parsed.privacy);
+        assert_eq!(parsed.window, None);
+    }
+
+    #[test]
+    fn empty_input_gives_defaults() {
+        assert_eq!(Settings::parse(""), Settings::default());
+    }
+}
