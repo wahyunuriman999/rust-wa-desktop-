@@ -2,6 +2,11 @@
 
 Aplikasi WhatsApp Desktop untuk Windows yang dibangun dengan **Rust** (`wry` + `tao` + `tray-icon`) dan memanfaatkan **Microsoft Edge WebView2** bawaan sistem. Dirancang agar tetap ringan, responsif, dan aman tanpa membundel browser Chromium penuh seperti aplikasi berbasis Electron.
 
+## Download Langsung (Windows x64)
+
+* **[Download WaDesktopRust-v0.1.0-win-x64.zip (555 KB)](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.1.0/WaDesktopRust-v0.1.0-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
+* [Lihat Semua Releases (v0.1.0)](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.1.0)
+
 ---
 
 ## Perbandingan: Rust (WebView2) vs Non-Rust (Electron)
@@ -46,7 +51,7 @@ Aplikasi WhatsApp Desktop untuk Windows yang dibangun dengan **Rust** (`wry` + `
 ## Cara Install
 
 ### Opsi A — Menggunakan Paket Installer (Disarankan untuk Pengguna Umum)
-1. Unduh file **`WaDesktopRust-v0.1.0-win-x64.zip`** dari halaman **Releases** repositori ini.
+1. Klik link berikut untuk langsung mengunduh: **[WaDesktopRust-v0.1.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.1.0/WaDesktopRust-v0.1.0-win-x64.zip)** (atau buka halaman [Releases](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.1.0)).
 2. Ekstrak seluruh isi file ZIP ke folder sementara.
 3. Klik dua kali **`Install.bat`**.
 4. Script akan menyalin aplikasi ke `%LOCALAPPDATA%\Programs\WaDesktopRust` serta membuat shortcut **WhatsApp Desktop** di **Desktop** dan **Start Menu**.
