@@ -1,120 +1,50 @@
 # WhatsApp Desktop (Rust + Native WebView2)
 
-Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray-icon` + `webview2-com` + Win32 API) yang memakai **Microsoft Edge WebView2** bawaan sistem. Ringan, cepat, aman bagi akun, dan dilengkapi fitur privasi serta produktivitas native yang jarang ada di klien desktop biasa.
+Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray-icon` + `webview2-com` + Win32 API) yang memakai **Microsoft Edge WebView2** bawaan sistem. Ringan (~1,67 MB binary), pemrosesan lokal *offline-first*, aman bagi akun, dan dilengkapi **Workspace Kerja 10-Fitur** untuk mengubah percakapan menjadi pekerjaan selesai.
 
-## Download Langsung (Windows x64)
+## Download & Lokasi Build
 
-* **[Download WaDesktopRust-v0.3.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.3.0/WaDesktopRust-v0.3.0-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
-* [Lihat Halaman Release v0.3.0](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.3.0)
-
----
-
-## Fitur Utama (v0.3.0)
-
-### Produktivitas & Kontrol Cepat
-1. **Command Palette (`Ctrl+K`)**
-   * Tekan `Ctrl+K` di dalam WhatsApp untuk mengakses seluruh fitur dengan keyboard (`↑`/`↓`, `Enter`, `Esc`).
-2. **Chat Tanpa Simpan Nomor**
-   * Cukup ketik nomor HP langsung di `Ctrl+K` (format lokal `0812-3456-7890` otomatis dikonversi ke `6281234567890`, atau format internasional `+62...`/`+1...`), lalu tekan `Enter` untuk langsung membuka ruang obrolan.
-3. **Quick Reply Snippets (Template Balasan Cepat)**
-   * Simpan dan hapus template balasan yang sering dipakai di `%LOCALAPPDATA%\WaDesktopRust\snippets.conf`. Memilih template dari `Ctrl+K` langsung memasukkannya ke kotak ketik chat (tidak otomatis dikirim, sehingga 100% aman dari risiko ban).
-4. **Always on Top (`Ctrl+Alt+T`) & Mini Floating Mode**
-   * Pin WhatsApp di atas aplikasi kerja lain, atau aktifkan **Mini Floating Mode** untuk mengecilkan jendela ke ukuran ramping di pojok kanan layar dan mengembalikannya ke ukuran semula dengan satu klik.
-5. **Zoom Persisten (`Ctrl++` / `Ctrl+-` / `Ctrl+0`)**
-   * Atur skala tampilan 70%–150% dan aplikasi mengingat pilihan terakhir Anda.
-
-### Privasi & Keamanan Native Windows
-6. **Anti-Screenshot / Share Screen Shield (`SetWindowDisplayAffinity`)**
-   * Memakai API native Windows `WDA_EXCLUDEFROMCAPTURE`. Saat aktif, jendela WhatsApp **hilang dari tangkapan layar Zoom, Google Meet, Discord, Teams, OBS, dan Snipping Tool**, tetapi tetap terlihat normal di monitor Anda.
-7. **Privacy Shield (`Ctrl+Alt+P`)**
-   * Memburamkan daftar chat, isi percakapan, dan foto profil (muncul sementara saat kursor diarahkan) serta menyamarkan notifikasi pop-up menjadi `"Pesan baru"`.
-8. **Mode Fokus / Do Not Disturb**
-   * Membisukan suara WebView2 di level sistem (`ICoreWebView2_8::SetIsMuted`) dan menahan pop-up notifikasi serta kilatan taskbar.
-9. **Boss Panic Key (`Ctrl+Alt+X`)**
-   * Satu shortcut darurat global: langsung menyembunyikan jendela ke tray, menyalakan **Privacy Shield + Mode Fokus + Anti-Screenshot**, dan menurunkan target memori WebView2.
-10. **Domain Allowlist Ketat & IPC Terkunci**
-    * Hanya domain resmi WhatsApp (`web.whatsapp.com`, `*.whatsapp.com`, `*.whatsapp.net`, `wa.me`) yang boleh dimuat di dalam aplikasi; tautan luar dibuka di browser default Windows via `ShellExecuteW`, dan skema `javascript:`/`file:`/`data:` diblokir.
-
-### Performa & Kenyamanan Desktop
-11. **Smart Low-Memory Tray**: Menurunkan target memori WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`) saat disembunyikan ke tray, lalu kembali ke normal saat dibuka.
-12. **Dark Native Titlebar**: Memakai Windows DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE`) agar bilah judul Windows tampil gelap dan menyatu dengan aplikasi.
-13. **Indikator Unread Dinamis**: Titik merah otomatis di ikon tray, jumlah chat belum dibaca di judul jendela & tooltip (otomatis disembunyikan saat Privacy Shield aktif).
-14. **Otomatis Buka Saat Laptop Menyala**: Terdaftar di *Windows Startup* (`HKCU\...\Run`) dengan flag `--minimized`, siap di tray setiap Windows menyala dan bisa diatur dari menu tray.
-15. **Memori Posisi & Ukuran Jendela**: Menyimpan geometri terakhir dengan validasi multi-monitor agar jendela tidak hilang saat layar eksternal dicabut.
+* **Paket Installer Lokal (`v0.4.0`)**: `WaDesktopRust-v0.4.0-win-x64.zip`
+* **Releases GitHub**: https://github.com/wahyunuriman999/rust-wa-desktop-/releases
 
 ---
 
-## Ringkasan Shortcut
+## 10 Fitur Workspace Kerja (`Ctrl+Shift+W` / Tombol `WORKSPACE`)
 
-| Shortcut | Cakupan | Fungsi |
-| :--- | :--- | :--- |
-| `Ctrl+K` | Dalam WhatsApp | Buka Command Palette (Chat Nomor, Template, Aksi) |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Dalam WhatsApp | Perbesar / Perkecil / Reset Zoom (70%–150%) |
-| `Ctrl+Alt+W` | Global Windows | Tampilkan / Sembunyikan WhatsApp |
-| `Ctrl+Alt+P` | Global Windows | Nyalakan / Matikan Privacy Shield |
-| `Ctrl+Alt+T` | Global Windows | Nyalakan / Matikan Always on Top |
-| `Ctrl+Alt+X` | Global Windows | Boss Panic Hide (sembunyikan + aktifkan semua proteksi) |
-
----
-
-## Perbandingan: Rust (WebView2) vs Non-Rust (Electron)
-
-| Aspek | Rust + WebView2 (Proyek Ini) | Non-Rust / Electron |
-| :--- | :--- | :--- |
-| **Ukuran Binary** | **~1,1 MB** (`wa-desktop-rust.exe`) + `WebView2Loader.dll` (~160 KB) | **100–200 MB+** (membundel Chromium + Node.js) |
-| **Konsumsi RAM** | WebView2 bawaan Windows + *Low Memory Target* saat di tray | Proses Chromium + V8 + Node.js terpisah sehingga RAM boros |
-| **Proteksi OS Native** | Anti-Screenshot `WDA_EXCLUDEFROMCAPTURE`, Dark DWM Titlebar, Global Hotkey Win32 | Umumnya butuh modul native C++ tambahan |
-| **Keamanan Akun WA** | Memuat `https://web.whatsapp.com` resmi tanpa automasi kirim pesan, aman dari ban | Bergantung pada klien (klien protokol tidak resmi rawan ban) |
+1. **Papan Kerja Lintas Chat**: Klik `+ Papan` saat mengarahkan kursor ke pesan WhatsApp. Kumpulkan pesan, foto, voice note, dan dokumen lintas chat ke satu papan (misalnya *Kunjungan Bekasi*), beri catatan pribadi, urutkan dengan drag-and-drop atau `↑`/`↓`, cari di dalam papan, dan kembali ke sumber (`Buka pesan` / `Buka chat`). Bertahan lintas restart dan menghormati media sekali lihat serta pesan terhapus.
+2. **Pencarian "Cari Pakai Ingatan" (`Ctrl+Shift+F`)**: Terjemahkan pencarian alami seperti *"Excel dari Devira minggu lalu"* atau *"foto rak kuning"* menjadi filter yang terlihat dan bisa diubah (Pengirim, Chat, Lampiran, Waktu, Teks). Membedakan sumber kecocokan `[TEKS]`, `[OCR]`, `[VISUAL]`, dan `[VN]`, serta menampilkan cakupan riwayat yang sudah diindeks.
+3. **"Terakhir Sampai Mana?"**: Ringkasan perubahan sejak titik baca terakhir pada chat atau papan — menampilkan urutan kronologis Usulan → Keputusan → Pembatalan/Konflik, pertanyaan yang menunggu jawaban, dan file yang direvisi, atau status kosong yang jelas.
+4. **Voice Note dengan Bab**: Transkripsi lokal via `faster-whisper` (`tiny`/`base`/`small`, *offline-only* secara default dengan kendali unduh model), progress bar, tombol **Batalkan**, pemutaran langsung dari detik kalimat yang diklik, pencarian kata, salin kutipan beserta timestamp, dan pembagian bab otomatis untuk VN panjang.
+5. **Penjaga Salah Kirim**: Memeriksa penerima, kata sensitif, dan pola nama file (misalnya `Payroll_Desember.xlsx` ke grup umum) dengan pilihan **Kembali** atau **Tetap Kirim**. Pengiriman biasa tetap berjalan tanpa hambatan.
+6. **Meja Kerja Dua Chat (`Ctrl+Shift+D`)**: Panel A (WhatsApp Web Live) berdampingan dengan Panel B (baca & draf independen untuk chat kedua) serta **Baki Sementara** dengan *drag-and-drop* dan isolasi fokus keyboard.
+7. **Pelacak Janji & Tindak Lanjut**: Klik `+ Janji` pada pesan seperti *"Besok saya kirim revisinya"* — menafsirkan tenggat relatif terhadap waktu pesan dan zona waktu lokal, menyediakan tunda/selesai, dan menampilkan saran konfirmasi jika muncul pesan pemenuhan.
+8. **Riwayat & Perbandingan Revisi File (XLSX)**: Mengelompokkan otomatis variasi nama (`PJP.xlsx`, `PJP_fix.xlsx`, `PJP_final_baru.xlsx`), membedakan salinan identik (SHA-256) dari revisi, mendukung koreksi kelompok manual, dan membandingkan `.xlsx` per sheet/baris/sel berbasis kolom identitas (`ID TOKO`) agar perubahan urutan baris tidak menghasilkan perubahan semu.
+9. **Sensor Screenshot Sebelum Dikirim**: Tempel (`Ctrl+V`) atau seret gambar, deteksi otomatis kandidat nomor telepon, rekening, dan alamat via **Windows OCR lokal**, tambah seleksi manual pada kanvas, lalu terapkan **redaksi piksel permanen** (Hitam Pekat / Mosaik + penghapusan metadata PNG).
+10. **Chat Jadi Rekap Excel (XLSX)**: Pilih pesan, tinjau dan edit tabel **Laporan Lapangan** (`Tanggal`, `Nama SPG/MD`, `Outlet`, `Kendala`, `Tindak Lanjut`, `Lampiran Foto`, `Sumber`) dengan penanda kosong/ambigu/duplikat dan deduplikasi ketat per `msg_id`, lalu ekspor ke file `.xlsx` asli di folder Downloads.
 
 ---
 
-## Cara Install
+## Fitur Desktop & Privasi Bawaan
 
-### Opsi A — Paket Installer (Disarankan)
-1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.3.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.3.0/WaDesktopRust-v0.3.0-win-x64.zip)**.
-2. Ekstrak seluruh isi ZIP ke folder sementara.
-3. Klik dua kali **`Install.bat`**.
-4. Aplikasi dipasang ke `%LOCALAPPDATA%\Programs\WaDesktopRust`, shortcut dibuat di Desktop & Start Menu, dan autostart Windows otomatis aktif.
+* **Command Palette (`Ctrl+K`)**: Chat tanpa simpan nomor (`08xx` / `+62...`), Template Balasan Cepat, dan akses instan seluruh fitur.
+* **Anti-Screenshot / Share Screen Shield**: Win32 `WDA_EXCLUDEFROMCAPTURE` untuk menyembunyikan jendela WhatsApp dari Zoom, Meet, OBS, dan Snipping Tool.
+* **Privacy Shield (`Ctrl+Alt+P`)**, **Mode Fokus**, **Always on Top (`Ctrl+Alt+T`)**, **Mini Floating Mode**, **Boss Panic Key (`Ctrl+Alt+X`)**, **Dark Native Titlebar**, **Smart Low-Memory Tray**, dan **Autostart Windows (`--minimized`)**.
 
-#### Cara Menghapus (Uninstall)
-* Jalankan **`Uninstall.bat`** di `%LOCALAPPDATA%\Programs\WaDesktopRust` untuk menghapus aplikasi, shortcut, serta entri autostart Windows.
+---
 
-### Opsi B — Mode Portable (Tanpa Install)
-1. Ekstrak file ZIP ke folder mana saja.
-2. Klik dua kali **`wa-desktop-rust.exe`** (pastikan `WebView2Loader.dll` berada di folder yang sama).
+## Menjalankan & Build dari Source
 
-### Opsi C — Build dari Source Code (Developer)
 ```powershell
 git clone https://github.com/wahyunuriman999/rust-wa-desktop-.git
 cd rust-wa-desktop-
+
+# Jalankan seluruh 33 unit & platform integration tests
 cargo test
+
+# Build release binary (~1.67 MB)
 cargo build --release
 ```
-Salin `WebView2Loader.dll` (`x64`) ke sebelah binary release:
+Salin `WebView2Loader.dll` (`x64`) ke sebelah `.\target\release\wa-desktop-rust.exe` lalu jalankan:
 ```powershell
-$dll = Get-ChildItem ".\target\release\build" -Recurse -Filter "WebView2Loader.dll" | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1 -ExpandProperty FullName
-Copy-Item $dll ".\target\release\WebView2Loader.dll" -Force
 .\target\release\wa-desktop-rust.exe
-```
-
----
-
-## Struktur Proyek
-
-```text
-wa-desktop-rust/
-├── .cargo/config.toml   # Konfigurasi linker self-contained untuk target windows-gnu
-├── Cargo.toml           # Dependency & optimasi release (LTO + strip)
-├── installer/           # Script Install.bat/ps1, Uninstall.bat/ps1, dan README.txt
-├── src/
-│   ├── main.rs          # Window, WebView2, IPC router, tray menu, Mini Mode, Boss Key
-│   ├── inject.js        # Command Palette (Ctrl+K), Privacy Shield, Mode Fokus, Quick Reply
-│   ├── phone.rs         # Normalisasi nomor HP (08xx -> 62) & URL chat langsung
-│   ├── snippets.rs      # Penyimpanan template balasan cepat & serializer JS aman
-│   ├── platform.rs      # Win32 DisplayAffinity, DWM Dark Titlebar, Hotkeys, Autostart
-│   ├── settings.rs      # Penyimpanan konfigurasi, zoom, & geometri jendela
-│   ├── security.rs      # Parser & allowlist domain WhatsApp
-│   ├── unread.rs        # Parser jumlah pesan belum dibaca dari judul halaman
-│   └── icon.rs          # Generator ikon RGBA 32x32 + unread badge merah
-└── README.md
 ```
