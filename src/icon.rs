@@ -1,60 +1,36 @@
-pub const ICON_SIZE: u32 = 32;
+pub const ICON_SIZE: u32 = 64;
 
-const GREEN: [u8; 4] = [37, 211, 102, 255];
-const WHITE: [u8; 4] = [255, 255, 255, 255];
+const BASE_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 const RED: [u8; 4] = [234, 67, 53, 255];
-const CLEAR: [u8; 4] = [0, 0, 0, 0];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
 
-/// Generates a 32x32 RGBA badge icon in memory so the binary needs no external asset files.
+/// Returns the 64x64 RGBA WA x Rust icon matching the embedded `.exe` resource pixel-for-pixel.
 pub fn generate_rgba_icon() -> Vec<u8> {
-    render(false)
+    BASE_ICON_RGBA.to_vec()
 }
 
-/// Same icon with a red dot in the top-right corner, used when there are unread chats.
+/// Same 64x64 WA x Rust icon with a crisp unread notification dot in the top-right corner.
 pub fn generate_rgba_icon_with_badge() -> Vec<u8> {
-    render(true)
-}
+    let mut rgba = BASE_ICON_RGBA.to_vec();
+    let cx = 51.0_f32;
+    let cy = 13.0_f32;
 
-fn render(with_badge: bool) -> Vec<u8> {
-    let size = ICON_SIZE as i32;
-    let center = (size - 1) as f32 / 2.0;
-    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
+    for y in 0..ICON_SIZE {
+        for x in 0..ICON_SIZE {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let idx = ((y * ICON_SIZE + x) * 4) as usize;
 
-    for y in 0..size {
-        for x in 0..size {
-            let dist = distance(x, y, center, center);
-            let in_badge = dist <= 14.5;
-            let in_ring = (6.5..=9.2).contains(&dist);
-            let in_tail = (6..=11).contains(&x) && (20..=25).contains(&y) && (x - y).abs() <= 2;
-
-            let mut pixel = if in_ring || in_tail {
-                WHITE
-            } else if in_badge {
-                GREEN
-            } else {
-                CLEAR
-            };
-
-            if with_badge {
-                let dot = distance(x, y, 25.0, 6.0);
-                if dot <= 5.0 {
-                    pixel = RED;
-                } else if dot <= 6.5 {
-                    pixel = WHITE;
-                }
+            if dist <= 9.0 {
+                rgba[idx..idx + 4].copy_from_slice(&RED);
+            } else if dist <= 12.0 {
+                rgba[idx..idx + 4].copy_from_slice(&WHITE);
             }
-
-            rgba.extend_from_slice(&pixel);
         }
     }
 
     rgba
-}
-
-fn distance(x: i32, y: i32, cx: f32, cy: f32) -> f32 {
-    let dx = x as f32 - cx;
-    let dy = y as f32 - cy;
-    (dx * dx + dy * dy).sqrt()
 }
 
 #[cfg(test)]
@@ -77,7 +53,7 @@ mod tests {
 
     #[test]
     fn badge_variant_has_red_dot_top_right() {
-        assert_eq!(pixel(&generate_rgba_icon_with_badge(), 25, 6), RED);
-        assert_ne!(pixel(&generate_rgba_icon(), 25, 6), RED);
+        assert_eq!(pixel(&generate_rgba_icon_with_badge(), 51, 13), RED);
+        assert_ne!(pixel(&generate_rgba_icon(), 51, 13), RED);
     }
 }

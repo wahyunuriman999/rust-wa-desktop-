@@ -31,9 +31,16 @@ foreach ($path in $Shortcuts) {
     $shortcut = $WshShell.CreateShortcut($path)
     $shortcut.TargetPath = $ExePath
     $shortcut.WorkingDirectory = $InstallDir
+    $shortcut.IconLocation = "$ExePath,0"
     $shortcut.Description = "WhatsApp Desktop (Rust + WebView2)"
     $shortcut.Save()
 }
+
+# Notify Windows Explorer so Desktop & Start Menu shortcuts immediately display the embedded icon.
+try {
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ShellNotify { [DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, int uFlags, IntPtr dwItem1, IntPtr dwItem2); }' -ErrorAction SilentlyContinue
+    [ShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+} catch {}
 
 # Start with Windows, minimized to the tray. Toggle later from the tray menu.
 Set-ItemProperty -Path $RunKey -Name "WaDesktopRust" -Value "`"$ExePath`" --minimized"
