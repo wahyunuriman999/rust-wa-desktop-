@@ -1762,8 +1762,8 @@ mod tests {
             Some(AppEvent::CallStateChanged(true))
         );
         assert_eq!(
-            parse_ipc_command("native_notify:Devira\tHalo tim"),
-            Some(AppEvent::NativeNotify("Devira".into(), "Halo tim".into()))
+            parse_ipc_command("native_notify:Rina\tHalo tim"),
+            Some(AppEvent::NativeNotify("Rina".into(), "Halo tim".into()))
         );
         assert_eq!(
             parse_ipc_command("portal_create:Kerja\tProyek,Tim"),

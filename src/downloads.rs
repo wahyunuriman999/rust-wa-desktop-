@@ -262,32 +262,32 @@ mod tests {
         let first = resolve_download_target(
             &root,
             Some("Kerja"),
-            Some("Tim Proyek: Bekasi"),
+            Some("Tim Proyek: Utama"),
             true,
             Path::new("Laporan.xlsx"),
         );
         assert_eq!(
             first,
-            root.join("Kerja").join("Tim Proyek Bekasi").join("Laporan.xlsx")
+            root.join("Kerja").join("Tim Proyek Utama").join("Laporan.xlsx")
         );
         std::fs::write(&first, b"v1").unwrap();
 
         let second = resolve_download_target(
             &root,
             Some("Kerja"),
-            Some("Tim Proyek: Bekasi"),
+            Some("Tim Proyek: Utama"),
             true,
             Path::new("Laporan.xlsx"),
         );
         assert_eq!(
             second,
-            root.join("Kerja").join("Tim Proyek Bekasi").join("Laporan (1).xlsx")
+            root.join("Kerja").join("Tim Proyek Utama").join("Laporan (1).xlsx")
         );
 
         let flat = resolve_download_target(
             &root,
             Some("Kerja"),
-            Some("Tim Proyek: Bekasi"),
+            Some("Tim Proyek: Utama"),
             false,
             Path::new("Slip.pdf"),
         );

@@ -1451,19 +1451,19 @@ mod tests {
         {
             let mut v = Vault::open(&dir);
             v.bind_account("\"6281234567890:12@s.whatsapp.net\"");
-            let id = v.create_portal("Kerja", "Proyek, Koordinator").unwrap();
-            v.toggle_chat_in_portal(&id, "Tim Bekasi");
-            v.toggle_pin_in_portal(&id, "Tim Bekasi");
+            let id = v.create_portal("Kerja", "Proyek, Tim").unwrap();
+            v.toggle_chat_in_portal(&id, "Tim Produk");
+            v.toggle_pin_in_portal(&id, "Tim Produk");
             v.toggle_mute_portal(&id);
             v.ingest_message(
-                "Tim Bekasi",
+                "Tim Produk",
                 true,
-                "Devira",
+                "Rina",
                 "Ini revisi jadwal terbaru",
                 "2026-12-05",
                 "10:15",
                 "excel",
-                "PJP_Desember.xlsx",
+                "Laporan_Desember.xlsx",
             );
             v.flush_records();
         }
@@ -1474,9 +1474,9 @@ mod tests {
         assert_eq!(reopened.account_key(), "acc_6281234567890");
         assert_eq!(reopened.portals.len(), 1);
         assert!(reopened.portals[0].muted);
-        assert!(reopened.portals[0].is_pinned("Tim Bekasi"));
-        assert!(reopened.is_chat_muted("Grup Koordinator Barat"));
-        assert!(reopened.is_chat_muted("Devira @ Tim Bekasi"));
+        assert!(reopened.portals[0].is_pinned("Tim Produk"));
+        assert!(reopened.is_chat_muted("Grup Proyek Utama"));
+        assert!(reopened.is_chat_muted("Rina @ Tim Produk"));
         assert!(!reopened.ingest_message(
             "klik di sini untuk melihat info grup",
             true,
@@ -1488,7 +1488,7 @@ mod tests {
             ""
         ));
         assert_eq!(reopened.records.len(), 1);
-        assert_eq!(reopened.records[0].file_name, "PJP_Desember.xlsx");
+        assert_eq!(reopened.records[0].file_name, "Laporan_Desember.xlsx");
 
         // Different phone number must be cleanly isolated
         reopened.bind_account("6289999999999:1@s.whatsapp.net");
@@ -1503,24 +1503,24 @@ mod tests {
         let dir = temp_vault_dir("wad_test_smart_search");
         let mut v = Vault::open(&dir);
         let kerja = v.create_portal("Kerja", "Proyek").unwrap();
-        let kampus = v.create_portal("Kampus", "TI, Kelas").unwrap();
-        v.toggle_chat_in_portal(&kerja, "Koordinator");
-        v.toggle_chat_in_portal(&kampus, "Kelas TI-A");
+        let kampus = v.create_portal("Kampus", "Kelas, Kuliah").unwrap();
+        v.toggle_chat_in_portal(&kerja, "Tim Proyek");
+        v.toggle_chat_in_portal(&kampus, "Kelas A");
 
         v.ingest_message(
-            "Koordinator",
+            "Tim Proyek",
             true,
-            "Devira",
-            "Laporan stok mingguan",
+            "Rina",
+            "Laporan mingguan",
             "2026-12-03",
             "09:10",
             "",
-            "Stok_Bekasi.xlsx",
+            "Laporan_Mingguan.xlsx",
         );
         v.ingest_message(
-            "Kelas TI-A",
+            "Kelas A",
             true,
-            "Dosen Wahyu",
+            "Dosen Andi",
             "Materi UAS PDF",
             "2026-12-08",
             "14:00",
@@ -1531,15 +1531,15 @@ mod tests {
             "Budi",
             false,
             "Budi",
-            "Foto rak toko",
+            "Foto kegiatan",
             "2026-12-07",
             "11:00",
             "",
-            "rak.jpg",
+            "foto.jpg",
         );
 
         let q1 = v.parse_smart_query(
-            "excel dari devira minggu lalu di kerja",
+            "excel dari rina minggu lalu di kerja",
             "",
             "",
             "",
@@ -1549,13 +1549,13 @@ mod tests {
             (2026, 12, 8),
         );
         assert_eq!(q1.kind, "excel");
-        assert_eq!(q1.sender, "devira");
+        assert_eq!(q1.sender, "rina");
         assert_eq!(q1.portal_id, kerja);
         let res1 = v.search(&q1, 20);
         assert_eq!(res1.len(), 1);
-        assert_eq!(res1[0].file_name, "Stok_Bekasi.xlsx");
+        assert_eq!(res1[0].file_name, "Laporan_Mingguan.xlsx");
 
-        // Quick File Shelf for Kampus portal
+        // Quick File Shelf for Kampus category
         let q_shelf = v.parse_smart_query("", "files", "", &kampus, "", "", "", (2026, 12, 8));
         let res_shelf = v.search(&q_shelf, 20);
         assert_eq!(res_shelf.len(), 1);
@@ -1570,15 +1570,15 @@ mod tests {
         // One-step Categorize creation with pre-selected groups & pins
         let created_id = v
             .create_portal_with_members(
-                "Oatside",
-                "OATSIDE",
-                &["[Pak Hendra] ASM".into(), "Eka novi".into()],
-                &["[Pak Hendra] ASM".into()],
+                "Kantor",
+                "Proyek",
+                &["Grup Proyek A".into(), "Rina".into()],
+                &["Grup Proyek A".into()],
             )
             .unwrap();
         let cat = v.portals.iter().find(|p| p.id == created_id).unwrap();
         assert_eq!(cat.chats.len(), 2);
-        assert!(cat.is_pinned("[Pak Hendra] ASM"));
+        assert!(cat.is_pinned("Grup Proyek A"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

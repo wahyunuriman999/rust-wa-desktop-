@@ -1628,7 +1628,7 @@
 
     const nameLbl = document.createElement('div');
     nameLbl.className = 'wad-pm-label';
-    nameLbl.textContent = 'Nama Categorize (mis. Kerja, Kampus, Tugas, Proyek)';
+    nameLbl.textContent = 'Nama Categorize (mis. Kerja, Kampus, Keluarga, Komunitas)';
     const nameIn = document.createElement('input');
     nameIn.className = 'wad-pm-input';
     nameIn.type = 'text';
@@ -1642,7 +1642,7 @@
     kwIn.className = 'wad-pm-input';
     kwIn.type = 'text';
     kwIn.value = catToEdit ? (catToEdit.keywords || []).join(', ') : '';
-    kwIn.placeholder = 'Mis: OATSIDE, Tugas, Kelas, Dosen';
+    kwIn.placeholder = 'Mis: Proyek, Kantor, Kelas, Dosen, Keluarga';
 
     const pickLbl = document.createElement('div');
     pickLbl.className = 'wad-pm-label';
@@ -2320,72 +2320,177 @@
     jumpToChatByName(target.title);
   };
 
-  // --- Reliable 1-Click Jump to Any Chat (Even if buried #200 down WhatsApp's virtual list!) ---
-  const clickMatchingDomRow = (targetLow) => {
+  // --- Reliable 1-Click Jump to Any Chat (Handles active "Belum dibaca" filter, emojis, & Lexical search) ---
+  const fireFullClick = (el) => {
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const cx = r.left + Math.min(28, Math.max(4, r.width / 2));
+    const cy = r.top + Math.min(24, Math.max(4, r.height / 2));
+    const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+    try {
+      el.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    } catch (_) {}
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    try {
+      el.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    } catch (_) {}
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.dispatchEvent(new MouseEvent('click', opts));
+  };
+
+  const normalizeForSearch = (name) =>
+    cleanField(name)
+      .replace(/[^\p{L}\p{N}\s&.,\-()/]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || cleanField(name);
+
+  const resetWaNativeFilterToAll = () => {
+    const side = document.getElementById('side');
+    if (!side) return false;
+    const buttons = Array.from(side.querySelectorAll('button, [role="tab"]')).filter(
+      (b) => !catWrapEl || !catWrapEl.contains(b)
+    );
+    const allBtn = buttons.find((b) => {
+      const t = cleanField(b.textContent || '').toLowerCase();
+      return (t === 'semua' || t === 'all') && b.getAttribute('aria-pressed') !== 'true' && b.getAttribute('aria-selected') !== 'true';
+    });
+    if (allBtn) {
+      fireFullClick(allBtn);
+      return true;
+    }
+    return false;
+  };
+
+  const setWaSearchQuery = (waSearch, text) => {
+    if (!waSearch) return;
+    fireFullClick(waSearch);
+    waSearch.focus();
+    try {
+      if (waSearch.tagName === 'INPUT' || waSearch.tagName === 'TEXTAREA') {
+        const proto = waSearch.tagName === 'INPUT' ? window.HTMLInputElement.prototype : window.HTMLTextAreaElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(waSearch, text);
+        else waSearch.value = text;
+        waSearch.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }));
+        waSearch.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+      }
+      // WhatsApp Web Lexical contenteditable search box
+      document.execCommand('selectAll', false);
+      if (text) {
+        const ok = document.execCommand('insertText', false, text);
+        if (!ok || cleanField(waSearch.textContent).toLowerCase() !== text.toLowerCase()) {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', text);
+          waSearch.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        }
+      } else {
+        document.execCommand('delete', false);
+      }
+    } catch (_) {}
+  };
+
+  const clickMatchingDomRow = (targetLow, searchLow) => {
     const rows = getChatRows();
-    const match =
-      rows.find((r) => extractRowInfo(r).title.toLowerCase() === targetLow) ||
-      rows.find((r) => extractRowInfo(r).title.toLowerCase().includes(targetLow));
-    if (!match) return false;
-    const clickEl = match.querySelector('[role="gridcell"]') || match;
-    clickEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    clickEl.click();
+    const scoreRow = (row) => {
+      const info = extractRowInfo(row);
+      const t = info.title.toLowerCase();
+      const tNorm = normalizeForSearch(info.title).toLowerCase();
+      if (!t) return 0;
+      if (t === targetLow || tNorm === searchLow) return 3;
+      if (t.includes(targetLow) || targetLow.includes(t) || (searchLow && tNorm.includes(searchLow))) return 2;
+      const tokens = searchLow.split(/\s+/).filter((w) => w.length >= 2);
+      if (tokens.length > 0 && tokens.every((w) => tNorm.includes(w))) return 1;
+      return 0;
+    };
+    let bestRow = null;
+    let bestScore = 0;
+    for (const r of rows) {
+      const s = scoreRow(r);
+      if (s > bestScore) {
+        bestScore = s;
+        bestRow = r;
+      }
+    }
+    if (!bestRow) return false;
+    const clickTarget =
+      bestRow.querySelector('span[title]') ||
+      bestRow.querySelector('[role="gridcell"]') ||
+      bestRow.firstElementChild ||
+      bestRow;
+    fireFullClick(clickTarget);
     return true;
   };
 
+  const clearWaSearchAndRestoreView = () => {
+    const side = document.getElementById('side');
+    if (side) {
+      const clearBtn = side.querySelector(
+        'button[aria-label*="Batalkan"], button[aria-label*="Cancel"], button[aria-label*="Bersihkan"], button[aria-label*="Clear"], button[aria-label*="Kembali"], button[aria-label*="Back"]'
+      );
+      if (clearBtn && (!catWrapEl || !catWrapEl.contains(clearBtn))) {
+        fireFullClick(clearBtn);
+      } else {
+        const waSearch = findWaSearchInput();
+        if (waSearch) {
+          setWaSearchQuery(waSearch, '');
+          waSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        }
+      }
+    }
+    setTimeout(() => {
+      renderCategorizeListOverlay();
+    }, 160);
+  };
+
+  let jumpTimer = null;
   const jumpToChatByName = (chatName) => {
     const targetLow = cleanField(chatName).toLowerCase();
+    const searchTerm = normalizeForSearch(chatName);
+    const searchLow = searchTerm.toLowerCase();
     if (!targetLow) return;
 
+    clearInterval(jumpTimer);
     const pane = document.getElementById('pane-side');
-    const wasHidden = pane && pane.style.display === 'none';
-    if (wasHidden) pane.style.display = '';
+    if (catListOverlayEl) catListOverlayEl.classList.remove('open');
+    if (pane) pane.style.display = '';
 
-    if (clickMatchingDomRow(targetLow)) {
-      if (wasHidden) pane.style.display = 'none';
+    // 1. Try immediate direct click if row is already rendered in #pane-side
+    if (clickMatchingDomRow(targetLow, searchLow)) {
+      setTimeout(() => renderCategorizeListOverlay(), 140);
       return;
     }
 
-    // Chat is scrolled outside the virtualized viewport: use WhatsApp's native search bar,
-    // click the surfaced result automatically, then restore clean state.
-    const waSearch = findWaSearchInput();
-    if (!waSearch) {
-      if (wasHidden) pane.style.display = 'none';
-      return;
-    }
-    waSearch.focus();
-    try {
-      if (waSearch.tagName === 'INPUT') {
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-        if (setter) setter.call(waSearch, chatName);
-        else waSearch.value = chatName;
-        waSearch.dispatchEvent(new Event('input', { bubbles: true }));
-      } else {
-        document.execCommand('selectAll', false);
-        document.execCommand('insertText', false, chatName);
+    // 2. Ensure WhatsApp's native filter (e.g. "Belum dibaca") isn't hiding the target chat
+    const resetFilter = resetWaNativeFilterToAll();
+    const startSearch = () => {
+      if (clickMatchingDomRow(targetLow, searchLow)) {
+        setTimeout(() => renderCategorizeListOverlay(), 140);
+        return;
       }
-    } catch (_) {}
+      const waSearch = findWaSearchInput();
+      if (!waSearch) {
+        renderCategorizeListOverlay();
+        return;
+      }
+      setWaSearchQuery(waSearch, searchTerm);
+      let attempts = 0;
+      jumpTimer = setInterval(() => {
+        attempts += 1;
+        if (clickMatchingDomRow(targetLow, searchLow)) {
+          clearInterval(jumpTimer);
+          jumpTimer = null;
+          setTimeout(clearWaSearchAndRestoreView, 220);
+        } else if (attempts >= 16) {
+          clearInterval(jumpTimer);
+          jumpTimer = null;
+          showToast(`Chat "${chatName}" tidak ditemukan di pencarian WhatsApp`);
+          setTimeout(clearWaSearchAndRestoreView, 250);
+        }
+      }, 120);
+    };
 
-    setTimeout(() => {
-      clickMatchingDomRow(targetLow);
-      setTimeout(() => {
-        try {
-          if (waSearch.tagName === 'INPUT') {
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-            if (setter) setter.call(waSearch, '');
-            else waSearch.value = '';
-            waSearch.dispatchEvent(new Event('input', { bubbles: true }));
-          } else {
-            waSearch.focus();
-            document.execCommand('selectAll', false);
-            document.execCommand('delete', false);
-          }
-          const backBtn = document.querySelector('#side button[aria-label*="Kembali"], #side button[aria-label*="Back"], #side button[aria-label*="Batalkan"]');
-          if (backBtn) backBtn.click();
-        } catch (_) {}
-        if (activeCatId && pane) pane.style.display = 'none';
-      }, 220);
-    }, 420);
+    setTimeout(startSearch, resetFilter ? 180 : 30);
   };
 
   // --- Smart Search Panel ---

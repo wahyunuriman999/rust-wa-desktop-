@@ -1,4 +1,4 @@
-WhatsApp Desktop (Rust + Native WebView2) - v0.6.2 (Windows x64)
+WhatsApp Desktop (Rust + Native WebView2) - v0.6.3 (Windows x64)
 ====================================================================
 
 CARA INSTALL

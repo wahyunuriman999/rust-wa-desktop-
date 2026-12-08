@@ -114,14 +114,14 @@ mod tests {
     #[test]
     fn builds_escaped_toast_xml_with_protocol_launch() {
         let xml = build_toast_xml(
-            "Devira <Grup>",
-            "Cek \"PJP\" & stok <ok>",
+            "Rina <Grup>",
+            "Cek \"Laporan\" & file <ok>",
             Some(Path::new("C:\\Users\\Test\\toast_icon.png")),
             true,
         );
         assert!(xml.contains("launch=\"whatsapp://open\""));
-        assert!(xml.contains("Devira &lt;Grup&gt;"));
-        assert!(xml.contains("Cek &quot;PJP&quot; &amp; stok &lt;ok&gt;"));
+        assert!(xml.contains("Rina &lt;Grup&gt;"));
+        assert!(xml.contains("Cek &quot;Laporan&quot; &amp; file &lt;ok&gt;"));
         assert!(xml.contains("<audio silent=\"true\"/>"));
         assert!(xml.contains("toast_icon.png"));
     }

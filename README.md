@@ -4,12 +4,12 @@ Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray
 
 ## Download Langsung (Windows x64)
 
-* **[Download WaDesktopRust-v0.6.2-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.2/WaDesktopRust-v0.6.2-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
-* [Lihat Halaman Release v0.6.2](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.6.2)
+* **[Download WaDesktopRust-v0.6.3-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.3/WaDesktopRust-v0.6.3-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
+* [Lihat Halaman Release v0.6.3](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.6.3)
 
 ---
 
-## Fitur Utama (v0.6.2 — Full IndexedDB Local Vault, Categorize View & Smart Search)
+## Fitur Utama (v0.6.3 — Full Categorize View, Smart Search & Local Vault)
 
 ### Categorize Pengelompokan Grup & Chat (Menyatu di Sidebar WhatsApp)
 1. **Categorize Kustom (`Kerja`, `Kampus`, `Proyek`, dll.)**
@@ -58,7 +58,7 @@ Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray
 ## Cara Install
 
 ### Opsi A — Paket Installer (Disarankan)
-1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.6.2-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.2/WaDesktopRust-v0.6.2-win-x64.zip)**.
+1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.6.3-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.3/WaDesktopRust-v0.6.3-win-x64.zip)**.
 2. Ekstrak seluruh isi ZIP ke folder sementara.
 3. Klik dua kali **`Install.bat`**.
 
