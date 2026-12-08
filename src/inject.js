@@ -297,39 +297,6 @@
 
     const actions = [
       {
-        title: 'Buka Papan Kerja Lintas Chat (Workspace)',
-        sub: 'Kumpulkan pesan, foto, VN, dan dokumen lintas chat',
-        kbd: 'Ctrl+Shift+W',
-        run: () => { closePalette(); window.__wadWsOpen && window.__wadWsOpen('boards'); },
-      },
-      {
-        title: 'Cari Pakai Ingatan (Teks, OCR & Visual)',
-        sub: 'Filter otomatis: mis. "Excel dari Devira minggu lalu" atau "foto rak kuning"',
-        kbd: 'Ctrl+Shift+F',
-        run: () => { closePalette(); window.__wadWsOpen && window.__wadWsOpen('search'); },
-      },
-      {
-        title: 'Terakhir Sampai Mana? (Ringkasan Perubahan)',
-        sub: 'Usulan, keputusan, konflik, pertanyaan menunggu, dan revisi file',
-        run: () => { closePalette(); window.__wadWsOpen && window.__wadWsOpen('catchup'); },
-      },
-      {
-        title: 'Meja Kerja Dua Chat (Split + Baki Sementara)',
-        sub: 'Baca & ketik dua chat berdampingan dengan drag-and-drop',
-        kbd: 'Ctrl+Shift+D',
-        run: () => { closePalette(); window.__wadWsOpen && window.__wadWsOpen('dual'); },
-      },
-      {
-        title: 'Sensor Screenshot Sebelum Dikirim (OCR + Redaksi Permanen)',
-        sub: 'Deteksi telepon, rekening, alamat dan hapus piksel secara permanen',
-        run: () => { closePalette(); window.__wadWsOpen && window.__wadWsOpen('redaction'); },
-      },
-      {
-        title: 'Voice Note dengan Bab · Revisi XLSX · Rekap Excel · Pelacak Janji',
-        sub: 'Buka panel produktivitas di Workspace Kerja',
-        run: () => { closePalette(); window.__wadWsOpen && window.__wadWsOpen('promises'); },
-      },
-      {
         title: 'Privacy Shield (Blur Chat)',
         sub: 'Samarkan chat & notifikasi saat di tempat umum',
         pill: state.privacy ? 'ON' : 'OFF',
