@@ -1,5 +1,5 @@
 // Injected into the WhatsApp Web main frame before any page script runs.
-// Every DOM hook is defensive and strictly read-only on WhatsApp state.
+// Every DOM and IndexedDB hook is strictly read-only on WhatsApp state.
 (() => {
   if (window.__wadReady) return;
   window.__wadReady = true;
@@ -19,17 +19,20 @@
     downloadOrganize: true,
     snippets: [],
     portals: [],
+    vaultChats: [],
     vaultAccount: 'Lokal',
     vaultMessages: 0,
     vaultFiles: 0,
   };
 
   let activeCatId = ''; // '' = Semua
-  let detectedChats = []; // [{ title, isGroup, community }]
+  let detectedChats = []; // [{ title, isGroup, community, preview, time, ts, unread }]
   let lastBoundAccount = '';
   let lastActiveChat = '';
   let lastActiveIsGroup = false;
   let unreadCursor = 0;
+  let idbScanInFlight = false;
+  let lastIdbScanAt = 0;
   const ingestedKeys = new Set();
 
   // Palette & core elements
@@ -46,10 +49,11 @@
   let activeIndex = 0;
   let currentEntries = [];
 
-  // Native Categorize, Smart Search & Settings Popover elements
+  // Native Categorize, Full Categorize View, Smart Search & Settings Popover elements
   let catWrapEl = null;
   let catBarEl = null;
   let catToolsEl = null;
+  let catListOverlayEl = null;
   let smartBtnEl = null;
   let smartPanelEl = null;
   let smartInputEl = null;
@@ -86,12 +90,33 @@
     } catch (_) {}
   };
 
+  const stripBidi = (s) =>
+    String(s || '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
+
   const cleanField = (s) =>
-    String(s || '')
+    stripBidi(s)
       .replace(/[\r\n\t]+/g, ' ')
       .trim();
 
   const cleanPipeItem = (s) => cleanField(s).replace(/\|/g, ' ');
+
+  const isJunkTitle = (s) => {
+    const low = cleanField(s).toLowerCase();
+    return (
+      !low ||
+      low.startsWith('klik di sini untuk') ||
+      low.startsWith('click here for') ||
+      low === 'diarsipkan' ||
+      low === 'archived' ||
+      low === 'whatsapp' ||
+      low === 'online' ||
+      low.startsWith('terakhir dilihat') ||
+      low.startsWith('last seen') ||
+      low.startsWith('mengetik') ||
+      low.startsWith('typing') ||
+      /^\d{1,2}[:.]\d{2}(\s*[ap]m)?$/i.test(low)
+    );
+  };
 
   const css = `
     :root {
@@ -134,12 +159,14 @@
     }
 
     html.wad-privacy #pane-side,
+    html.wad-privacy #wad-cat-list,
     html.wad-privacy #main .copyable-area,
     html.wad-privacy #main header img {
       filter: blur(8px);
       transition: filter 160ms ease;
     }
     html.wad-privacy #pane-side:hover,
+    html.wad-privacy #wad-cat-list:hover,
     html.wad-privacy #main .copyable-area:hover,
     html.wad-privacy #main header:hover img {
       filter: none;
@@ -189,10 +216,7 @@
       white-space: nowrap;
       transition: background 120ms ease, color 120ms ease;
     }
-    .wad-ptab:hover {
-      background: var(--wad-hover);
-      color: var(--wad-text);
-    }
+    .wad-ptab:hover { background: var(--wad-hover); color: var(--wad-text); }
     .wad-ptab.active {
       background: var(--wad-pill-active-bg);
       color: var(--wad-pill-active-text);
@@ -262,24 +286,106 @@
       font-weight: 600;
     }
 
-    /* Chat row filtering & pin marker inside active Categorize */
-    .wad-row-hidden {
-      visibility: hidden !important;
-      pointer-events: none !important;
-      opacity: 0 !important;
+    /* Full Native Categorize Chat List Overlay (shows ALL chats in Categorize regardless of scroll) */
+    #wad-cat-list {
+      display: none;
+      flex: 1 1 auto;
+      overflow-y: auto;
+      background: var(--wad-bg);
+      color: var(--wad-text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     }
-    .wad-chat-pin-dot {
-      position: absolute;
-      left: 4px;
-      top: 50%;
-      transform: translateY(-50%);
-      width: 4px;
-      height: 24px;
-      border-radius: 4px;
-      background: var(--wad-accent);
-      pointer-events: none;
-      z-index: 3;
+    #wad-cat-list.open { display: block; }
+    .wad-cl-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--wad-border);
+      cursor: pointer;
+      transition: background 100ms ease;
     }
+    .wad-cl-row:hover { background: var(--wad-hover); }
+    .wad-cl-row.pinned { border-left: 3px solid var(--wad-accent); padding-left: 11px; }
+    .wad-cl-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: var(--wad-pill-active-bg);
+      color: var(--wad-pill-active-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .wad-cl-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .wad-cl-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .wad-cl-name {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--wad-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .wad-cl-time {
+      font-size: 11px;
+      color: var(--wad-muted);
+      flex-shrink: 0;
+    }
+    .wad-cl-comm {
+      font-size: 11px;
+      color: var(--wad-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .wad-cl-bot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .wad-cl-prev {
+      font-size: 12.5px;
+      color: var(--wad-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .wad-cl-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .wad-cl-empty {
+      padding: 28px 18px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--wad-muted);
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Quick Categorize assign hover button on native #pane-side rows */
     .wad-row-portal-btn {
       position: absolute;
       right: 10px;
@@ -301,16 +407,14 @@
       transition: opacity 120ms ease, background 120ms ease;
     }
     #pane-side [role="listitem"]:hover .wad-row-portal-btn,
-    #pane-side [role="row"]:hover .wad-row-portal-btn {
-      opacity: 0.94;
-    }
+    #pane-side [role="row"]:hover .wad-row-portal-btn { opacity: 0.94; }
     .wad-row-portal-btn:hover {
       background: var(--wad-pill-active-bg);
       color: var(--wad-pill-active-text);
       border-color: var(--wad-accent);
     }
 
-    /* Smart Search trigger button embedded directly in WhatsApp search bar */
+    /* Smart Search trigger button embedded inside WhatsApp search bar */
     #wad-smart-btn {
       position: absolute;
       right: 8px;
@@ -342,10 +446,10 @@
     /* Smart Search Popover */
     #wad-smart-panel {
       position: fixed;
-      top: 106px;
+      top: 104px;
       left: 14px;
-      width: min(470px, calc(100vw - 28px));
-      max-height: calc(100vh - 126px);
+      width: min(490px, calc(100vw - 28px));
+      max-height: calc(100vh - 124px);
       z-index: 2147483635;
       background: var(--wad-bg);
       color: var(--wad-text);
@@ -400,11 +504,9 @@
     .wad-sp-row {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 5px;
-      overflow-x: auto;
-      scrollbar-width: none;
     }
-    .wad-sp-row::-webkit-scrollbar { display: none; }
     .wad-fchip {
       height: 25px;
       padding: 0 9px;
@@ -434,7 +536,7 @@
       font-family: inherit;
       outline: none;
     }
-    .wad-sp-small-input { width: 118px; }
+    .wad-sp-small-input { width: 122px; }
     .wad-sp-dates {
       display: none;
       align-items: center;
@@ -449,6 +551,14 @@
       padding: 6px;
       min-height: 110px;
       max-height: 360px;
+    }
+    .wad-empty-msg {
+      padding: 20px 14px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--wad-muted);
+      line-height: 1.5;
+      white-space: normal;
     }
     .wad-res-item {
       display: flex;
@@ -521,10 +631,7 @@
       color: var(--wad-text);
       cursor: pointer;
     }
-    .wad-mini-btn:hover {
-      border-color: var(--wad-accent);
-      color: var(--wad-accent);
-    }
+    .wad-mini-btn:hover { border-color: var(--wad-accent); color: var(--wad-accent); }
     .wad-mini-btn.pinned {
       background: var(--wad-pill-active-bg);
       color: var(--wad-pill-active-text);
@@ -535,7 +642,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      flex-wrap: wrap;
+      gap: 6px;
       padding: 7px 12px;
       border-top: 1px solid var(--wad-border);
       background: var(--wad-surface-alt);
@@ -543,7 +651,7 @@
       color: var(--wad-muted);
     }
 
-    /* Downloads & Local Vault Quick Popover */
+    /* Downloads & Local Vault Popover */
     #wad-dl-popover {
       position: fixed;
       top: 138px;
@@ -586,13 +694,9 @@
       gap: 8px;
       font-size: 12.5px;
     }
-    .wad-dlp-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .wad-dlp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
-    /* Compact Native Context Menu */
+    /* Context Menu */
     #wad-ctx-menu {
       position: fixed;
       z-index: 2147483644;
@@ -640,7 +744,7 @@
     }
     #wad-portal-modal-bg.open { display: flex; }
     .wad-pm-card {
-      width: min(470px, 92vw);
+      width: min(480px, 92vw);
       max-height: 85vh;
       display: flex;
       flex-direction: column;
@@ -667,12 +771,7 @@
       gap: 10px;
       overflow-y: auto;
     }
-    .wad-pm-label {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--wad-muted);
-      margin-bottom: 2px;
-    }
+    .wad-pm-label { font-size: 12px; font-weight: 600; color: var(--wad-muted); margin-bottom: 2px; }
     .wad-pm-input {
       width: 100%;
       box-sizing: border-box;
@@ -686,13 +785,9 @@
       outline: none;
     }
     .wad-pm-input:focus { border-color: var(--wad-accent); }
-    .wad-pm-filter-bar {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
+    .wad-pm-filter-bar { display: flex; align-items: center; gap: 6px; }
     .wad-pm-chat-list {
-      max-height: 230px;
+      max-height: 240px;
       overflow-y: auto;
       border: 1px solid var(--wad-border);
       border-radius: 9px;
@@ -719,11 +814,7 @@
       cursor: pointer;
       flex: 1;
     }
-    .wad-pm-chat-text {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
+    .wad-pm-chat-text { display: flex; flex-direction: column; min-width: 0; }
     .wad-pm-chat-name {
       overflow: hidden;
       text-overflow: ellipsis;
@@ -777,14 +868,7 @@
       border-bottom: 1px solid var(--wad-border);
       background: var(--wad-surface-alt);
     }
-    #wad-search {
-      flex: 1;
-      background: transparent;
-      border: 0;
-      outline: none;
-      color: var(--wad-text);
-      font-size: 14px;
-    }
+    #wad-search { flex: 1; background: transparent; border: 0; outline: none; color: var(--wad-text); font-size: 14px; }
     #wad-search::placeholder { color: var(--wad-muted); }
     .wad-kbd {
       font-size: 11px;
@@ -808,20 +892,8 @@
     }
     .wad-row:hover, .wad-row.active { background: var(--wad-hover); }
     .wad-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    .wad-row-title {
-      color: var(--wad-text);
-      font-weight: 500;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .wad-row-sub {
-      color: var(--wad-muted);
-      font-size: 12px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+    .wad-row-title { color: var(--wad-text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wad-row-sub { color: var(--wad-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .wad-row-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .wad-pill {
       font-size: 11px;
@@ -831,10 +903,7 @@
       background: var(--wad-pill-bg);
       color: var(--wad-pill-text);
     }
-    .wad-pill.on {
-      background: var(--wad-pill-active-bg);
-      color: var(--wad-pill-active-text);
-    }
+    .wad-pill.on { background: var(--wad-pill-active-bg); color: var(--wad-pill-active-text); }
     .wad-del {
       background: transparent;
       border: 1px solid var(--wad-border);
@@ -1003,10 +1072,314 @@
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), filePath ? 4800 : 2200);
   };
 
+  // --- Read-Only IndexedDB Scanner (WhatsApp Web local model-storage cache) ---
+  // Fast read-only IndexedDB readers: getAll() finishes in <25ms for contacts/chats,
+  // and timestamp/rowId index cursor reads the newest messages first without blocking UI.
+  const idbGetAllFast = (db, storeName, maxItems) =>
+    new Promise((resolve) => {
+      try {
+        if (!db.objectStoreNames.contains(storeName)) return resolve([]);
+        const tx = db.transaction(storeName, 'readonly');
+        const store = tx.objectStore(storeName);
+        const req = typeof store.getAll === 'function' ? store.getAll(null, maxItems) : null;
+        if (req) {
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => resolve([]);
+          return;
+        }
+        resolve([]);
+      } catch (_) {
+        resolve([]);
+      }
+    });
+
+  const idbReadRecentMessages = (db, storeName, maxItems) =>
+    new Promise((resolve) => {
+      try {
+        if (!db.objectStoreNames.contains(storeName)) return resolve([]);
+        const tx = db.transaction(storeName, 'readonly');
+        const store = tx.objectStore(storeName);
+        let source = store;
+        if (store.indexNames.contains('t')) source = store.index('t');
+        else if (store.indexNames.contains('rowId')) source = store.index('rowId');
+        const out = [];
+        const req = source.openCursor(null, 'prev');
+        req.onsuccess = (ev) => {
+          const cursor = ev.target.result;
+          if (!cursor || out.length >= maxItems) {
+            resolve(out);
+            return;
+          }
+          out.push(cursor.value);
+          cursor.continue();
+        };
+        req.onerror = () => resolve(out);
+      } catch (_) {
+        resolve([]);
+      }
+    });
+
+  const openReadOnlyIdb = (name) =>
+    new Promise((resolve) => {
+      try {
+        const req = window.indexedDB.open(name);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+
+  const jidStr = (v) => {
+    if (!v) return '';
+    if (typeof v === 'string') return v;
+    if (typeof v._serialized === 'string') return v._serialized;
+    if (typeof v.user === 'string' && typeof v.server === 'string') return `${v.user}@${v.server}`;
+    return '';
+  };
+
+  const epochToYmdHm = (sec) => {
+    const n = Number(sec || 0);
+    if (!Number.isFinite(n) || n < 946684800) return { ymd: localTodayYmd(), hm: '' };
+    const d = new Date(n * 1000);
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return { ymd, hm };
+  };
+
+  const classifyIdbMessage = (m) => {
+    const tp = String(m.type || '').toLowerCase();
+    const mt = String(m.mimetype || '').toLowerCase();
+    const fn = cleanField(m.filename || m.fileName || '');
+    const caption = cleanField(m.caption || '');
+    const body = cleanField(tp === 'chat' || tp === 'extendedtext' ? m.body || '' : caption || m.title || '');
+
+    if (
+      tp === 'document' ||
+      Boolean(m.isDocMsg) ||
+      mt.includes('pdf') ||
+      mt.includes('excel') ||
+      mt.includes('spreadsheet') ||
+      mt.includes('csv') ||
+      mt.includes('word') ||
+      mt.includes('msword') ||
+      mt.includes('powerpoint') ||
+      mt.includes('presentation') ||
+      fn
+    ) {
+      let kind = 'file';
+      const fnLow = fn.toLowerCase();
+      if (mt.includes('pdf') || fnLow.endsWith('.pdf')) kind = 'pdf';
+      else if (
+        mt.includes('spreadsheet') ||
+        mt.includes('excel') ||
+        mt.includes('csv') ||
+        /\.(xlsx|xls|xlsm|csv|ods)$/.test(fnLow)
+      )
+        kind = 'excel';
+      else if (mt.includes('word') || /\.(docx|doc|rtf|odt)$/.test(fnLow)) kind = 'word';
+      else if (mt.includes('presentation') || mt.includes('powerpoint') || /\.(pptx|ppt|odp)$/.test(fnLow))
+        kind = 'ppt';
+      return { kind, fileName: fn || body || 'Dokumen', text: body || fn || 'Dokumen terlampir' };
+    }
+    if (tp === 'image') {
+      return { kind: 'image', fileName: fn, text: body || 'Foto' };
+    }
+    if (tp === 'video') {
+      return { kind: 'video', fileName: fn, text: body || 'Video' };
+    }
+    if (tp === 'ptt' || tp === 'audio') {
+      return { kind: 'voice', fileName: fn, text: body || 'Voice Note' };
+    }
+    if (Boolean(m.hasLink)) {
+      return { kind: 'link', fileName: '', text: body || 'Pesan berisi tautan (link)' };
+    }
+    if (tp === 'chat' || tp === 'extendedtext') {
+      if (!body) return null;
+      const lower = body.toLowerCase();
+      const kind =
+        lower.includes('http://') || lower.includes('https://') || lower.includes('www.')
+          ? 'link'
+          : 'text';
+      return { kind, fileName: '', text: body };
+    }
+    return null;
+  };
+
+  const scanWhatsAppIndexedDb = async (forceToast) => {
+    if (idbScanInFlight || state.locked || !window.indexedDB) return;
+    idbScanInFlight = true;
+    lastIdbScanAt = Date.now();
+    try {
+      const db = await openReadOnlyIdb('model-storage');
+      if (!db) return;
+
+      const contactMap = new Map();
+      const contacts = await idbGetAllFast(db, 'contact', 4000);
+      for (const c of contacts) {
+        const id = jidStr(c.id);
+        const name = cleanField(c.name || c.verifiedName || c.pushname || c.shortName || c.formattedName);
+        if (id && name) contactMap.set(id, name);
+      }
+      const lidNames = await idbGetAllFast(db, 'lid-display-name-mapping', 3000);
+      for (const ln of lidNames) {
+        const id = jidStr(ln.id || ln.lid);
+        const name = cleanField(ln.displayName || ln.name || ln.pushname);
+        if (id && name && !contactMap.has(id)) contactMap.set(id, name);
+      }
+      const lidPnMap = new Map();
+      const lidPns = await idbGetAllFast(db, 'lid-pn-mapping', 4000);
+      for (const lp of lidPns) {
+        const lid = jidStr(lp.id || lp.lid);
+        const pnRaw = String(lp.phoneNumber || lp.pn || lp.phone || '').replace(/\D/g, '');
+        if (!lid || !pnRaw) continue;
+        const pnJid = `${pnRaw}@c.us`;
+        lidPnMap.set(lid, pnJid);
+        if (!lid.includes('@')) lidPnMap.set(`${lid}@lid`, pnJid);
+        const resolvedName = contactMap.get(pnJid);
+        if (resolvedName) {
+          contactMap.set(lid, resolvedName);
+          if (!lid.includes('@')) contactMap.set(`${lid}@lid`, resolvedName);
+        }
+      }
+
+      const chats = await idbGetAllFast(db, 'chat', 1500);
+      const chatMap = new Map();
+      const chatLines = [];
+      const mergedDetected = new Map();
+      detectedChats.forEach((c) => mergedDetected.set(c.title.toLowerCase(), c));
+
+      for (const ch of chats) {
+        const id = jidStr(ch.id);
+        if (!id || id.includes('@broadcast') || id.includes('@newsletter')) continue;
+        const isGroup = id.endsWith('@g.us');
+        let title = cleanField(ch.name || ch.formattedTitle || contactMap.get(id) || '');
+        if (!title && !isGroup) {
+          const digits = id.split('@')[0].replace(/\D/g, '');
+          if (digits.length >= 7) title = `+${digits}`;
+        }
+        if (!title || isJunkTitle(title)) continue;
+        const ts = Number(ch.t || 0);
+        const { hm } = epochToYmdHm(ts);
+        const unread = Math.max(0, Number(ch.unreadCount || 0));
+        chatMap.set(id, { title, isGroup });
+
+        const existing = mergedDetected.get(title.toLowerCase());
+        const entry = {
+          title,
+          isGroup,
+          community: existing ? existing.community || '' : '',
+          preview: existing ? existing.preview || '' : '',
+          time: hm || (existing ? existing.time || '' : ''),
+          ts: Math.max(ts, existing ? existing.ts || 0 : 0),
+          unread: unread || (existing ? existing.unread || 0 : 0),
+        };
+        mergedDetected.set(title.toLowerCase(), entry);
+
+        chatLines.push(
+          [
+            cleanField(entry.title),
+            entry.isGroup ? '1' : '0',
+            cleanField(entry.community),
+            cleanField(entry.preview).slice(0, 100),
+            entry.time,
+            String(entry.ts),
+            String(entry.unread),
+          ].join('\t')
+        );
+      }
+
+      detectedChats = Array.from(mergedDetected.values())
+        .sort((a, b) => (b.ts || 0) - (a.ts || 0) || a.title.localeCompare(b.title))
+        .slice(0, 1200);
+
+      for (let i = 0; i < chatLines.length; i += 80) {
+        sendIpc(`vault_chats:${chatLines.slice(i, i + 80).join('\n')}`);
+      }
+
+      const msgStoreName = ['message', 'msg', 'messages'].find((n) =>
+        db.objectStoreNames.contains(n)
+      );
+      const messages = msgStoreName ? await idbReadRecentMessages(db, msgStoreName, 2500) : [];
+      const msgLines = [];
+      for (const m of messages) {
+        if (!m || m.isViewOnce || m.invis || m.revokeTimestamp || Number(m.viewMode || 0) > 0) continue;
+        const classified = classifyIdbMessage(m);
+        if (!classified) continue;
+
+        const idStr = typeof m.id === 'string' ? m.id : '';
+        const fromMe = Boolean(m.fromMe) || idStr.startsWith('true_');
+        let remote = jidStr(m.chatId);
+        if (!remote && idStr) {
+          const parts = idStr.split('_');
+          if (parts.length >= 2 && parts[1].includes('@')) remote = parts[1];
+        } else if (!remote && m.id && m.id.remote) {
+          remote = jidStr(m.id.remote);
+        }
+        if (!remote) remote = jidStr(fromMe ? m.to : m.from);
+        if (!remote || remote.includes('@broadcast') || remote.includes('@newsletter')) continue;
+
+        const resolvedRemote = lidPnMap.get(remote) || remote;
+        const chatMeta = chatMap.get(remote) || chatMap.get(resolvedRemote);
+        const isGroup = chatMeta ? chatMeta.isGroup : resolvedRemote.endsWith('@g.us');
+        let chatTitle = chatMeta
+          ? chatMeta.title
+          : contactMap.get(remote) || contactMap.get(resolvedRemote) || '';
+        if (!chatTitle && !isGroup) {
+          const digits = resolvedRemote.split('@')[0].replace(/\D/g, '');
+          if (digits.length >= 7) chatTitle = `+${digits}`;
+        }
+        if (!chatTitle || isJunkTitle(chatTitle)) continue;
+
+        const authorJid = jidStr(m.author || m.from);
+        const resolvedAuthor = lidPnMap.get(authorJid) || authorJid;
+        const sender = fromMe
+          ? 'Anda'
+          : contactMap.get(authorJid) ||
+            contactMap.get(resolvedAuthor) ||
+            (isGroup ? resolvedAuthor.split('@')[0] : chatTitle);
+        const { ymd, hm } = epochToYmdHm(m.t);
+
+        const key = `idb|${chatTitle}|${sender}|${ymd}|${hm}|${classified.kind}|${classified.fileName}|${classified.text.slice(0, 40)}`;
+        if (ingestedKeys.has(key)) continue;
+        ingestedKeys.add(key);
+
+        msgLines.push(
+          [
+            cleanField(chatTitle),
+            isGroup ? '1' : '0',
+            cleanField(sender),
+            ymd,
+            hm,
+            classified.kind,
+            cleanField(classified.fileName).slice(0, 150),
+            cleanField(classified.text).slice(0, 340),
+          ].join('\t')
+        );
+      }
+
+      for (let i = 0; i < msgLines.length; i += 45) {
+        sendIpc(`vault_ingest:${msgLines.slice(i, i + 45).join('\n')}`);
+      }
+
+      db.close();
+      renderCategorizeBar();
+      renderCategorizeListOverlay();
+      if (smartState.open) triggerSmartSearch();
+      if (forceToast) {
+        showToast(`Sinkron selesai: ${detectedChats.length} chat & grup terbaca`);
+      }
+    } catch (_) {
+    } finally {
+      idbScanInFlight = false;
+    }
+  };
+
   // --- Categorize Matching Helpers ---
   const catMatchesChat = (cat, chatName, community) => {
-    const needle = String(chatName || '').trim().toLowerCase();
-    const commLow = String(community || '').trim().toLowerCase();
+    const needle = cleanField(chatName).toLowerCase();
+    const commLow = cleanField(community).toLowerCase();
     if (!needle) return false;
     if ((cat.chats || []).some((c) => c.trim().toLowerCase() === needle)) return true;
     return (cat.keywords || []).some((kw) => {
@@ -1016,7 +1389,7 @@
   };
 
   const catIsPinned = (cat, chatName) => {
-    const needle = String(chatName || '').trim().toLowerCase();
+    const needle = cleanField(chatName).toLowerCase();
     return (cat.pinned || []).some((c) => c.trim().toLowerCase() === needle);
   };
 
@@ -1028,30 +1401,21 @@
     return rows;
   };
 
-  // Extracts accurate chat/group title even for WhatsApp Community sub-groups
-  // where line 1 is the community name and line 2 is the actual group name.
   const extractRowInfo = (row) => {
     const rowRect = row.getBoundingClientRect();
     const midY = rowRect.top + rowRect.height * 0.62;
     const titledSpans = Array.from(row.querySelectorAll('span[title]'))
       .map((el) => ({
         el,
-        text: (el.getAttribute('title') || el.textContent || '').trim(),
+        text: cleanField(el.getAttribute('title') || el.textContent || ''),
         rect: el.getBoundingClientRect(),
       }))
-      .filter(
-        (x) =>
-          x.text &&
-          !/^\d{1,2}[:.]\d{2}(\s*[AP]M)?$/i.test(x.text) &&
-          x.text.toLowerCase() !== 'diarsipkan' &&
-          x.text.toLowerCase() !== 'archived'
-      );
+      .filter((x) => x.text && !isJunkTitle(x.text));
 
     const upperSpans = titledSpans.filter((x) => x.rect.height > 0 && x.rect.top <= midY);
     let title = '';
     let community = '';
     if (upperSpans.length >= 2) {
-      // Community sub-group row: first upper span is Community label, second is actual group title.
       community = upperSpans[0].text;
       title = upperSpans[1].text;
     } else if (upperSpans.length === 1) {
@@ -1060,7 +1424,9 @@
       title = titledSpans[0].text;
     }
 
-    const lowerSpans = titledSpans.filter((x) => x.rect.top > midY && x.text !== title && x.text !== community);
+    const lowerSpans = titledSpans.filter(
+      (x) => x.rect.top > midY && x.text !== title && x.text !== community
+    );
     const preview = lowerSpans.length > 0 ? lowerSpans[lowerSpans.length - 1].text : '';
 
     let unread = 0;
@@ -1078,27 +1444,69 @@
 
     const hasGroupIcon = Boolean(
       community ||
-        row.querySelector('[data-icon*="default-group"], [data-icon*="community"]') ||
+        row.querySelector('[data-icon*="group"], [data-icon*="community"]') ||
         (preview && /^[^:]{2,32}:\s/.test(preview) && !preview.startsWith('Anda:'))
     );
 
-    return { title, community, unread, preview, timeHm, isGroup: hasGroupIcon };
+    // Broad icon detection for modern WhatsApp Web SVG icons inside chat preview
+    const iconNames = Array.from(row.querySelectorAll('[data-icon], svg title'))
+      .map((el) => (el.getAttribute('data-icon') || el.textContent || '').toLowerCase())
+      .join(' ');
+    let rowMediaKind = '';
+    if (/(doc|description|pdf|file)/.test(iconNames)) rowMediaKind = 'file';
+    else if (/(image|photo|camera|pic)/.test(iconNames)) rowMediaKind = 'image';
+    else if (/(video|movie)/.test(iconNames)) rowMediaKind = 'video';
+    else if (/(ptt|mic|audio|voice)/.test(iconNames)) rowMediaKind = 'voice';
+
+    return { title, community, unread, preview, timeHm, isGroup: hasGroupIcon, rowMediaKind };
   };
 
-  const refreshDetectedChats = () => {
+  const mergeChatsFromDomAndVault = () => {
     const map = new Map();
-    detectedChats.forEach((c) => map.set(c.title.toLowerCase(), c));
+    const put = (c) => {
+      if (!c || !c.title || isJunkTitle(c.title)) return;
+      const key = c.title.toLowerCase();
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, {
+          title: c.title,
+          isGroup: Boolean(c.isGroup),
+          community: c.community || '',
+          preview: c.preview || '',
+          time: c.time || '',
+          ts: Number(c.ts || 0),
+          unread: Number(c.unread || 0),
+        });
+      } else {
+        if (c.isGroup) prev.isGroup = true;
+        if (!prev.community && c.community) prev.community = c.community;
+        if (c.preview) prev.preview = c.preview;
+        if (c.time) prev.time = c.time;
+        if (Number(c.ts || 0) > prev.ts) prev.ts = Number(c.ts || 0);
+        if (typeof c.unread === 'number') prev.unread = c.unread;
+      }
+    };
+
+    (state.vaultChats || []).forEach(put);
+    detectedChats.forEach(put);
     getChatRows().forEach((row) => {
       const info = extractRowInfo(row);
       if (info.title) {
-        map.set(info.title.toLowerCase(), {
+        put({
           title: info.title,
           isGroup: info.isGroup,
           community: info.community,
+          preview: info.preview,
+          time: info.timeHm,
+          ts: Math.floor(Date.now() / 1000),
+          unread: info.unread,
         });
       }
     });
-    detectedChats = Array.from(map.values()).slice(0, 260);
+
+    detectedChats = Array.from(map.values())
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0) || a.title.localeCompare(b.title))
+      .slice(0, 1200);
   };
 
   const closeCtxMenu = () => {
@@ -1186,10 +1594,13 @@
     openCtxMenu(x, y, items);
   };
 
-  // --- One-Step Categorize Modal (Pick Groups/Chats & Pins Immediately on Create!) ---
+  // --- One-Step Categorize Modal (Instant Full Chat & Group Picker!) ---
   const openCategorizeModal = (catToEdit, prefillChat) => {
     ensureUi();
-    refreshDetectedChats();
+    mergeChatsFromDomAndVault();
+    if (detectedChats.length < 15 && Date.now() - lastIdbScanAt > 4000) {
+      scanWhatsAppIndexedDb(false);
+    }
     if (!catModalEl) return;
     const card = catModalEl.querySelector('.wad-pm-card');
     card.textContent = '';
@@ -1198,7 +1609,7 @@
       (catToEdit ? catToEdit.chats || [] : prefillChat ? [prefillChat] : []).map((s) => s.trim())
     );
     const pinnedSet = new Set((catToEdit ? catToEdit.pinned || [] : []).map((s) => s.trim()));
-    let filterMode = 'all'; // 'all' | 'group'
+    let filterMode = 'all';
 
     const head = document.createElement('div');
     head.className = 'wad-pm-head';
@@ -1217,7 +1628,7 @@
 
     const nameLbl = document.createElement('div');
     nameLbl.className = 'wad-pm-label';
-    nameLbl.textContent = 'Nama Categorize (mis. Kerja, Kampus, Oatside, Proyek)';
+    nameLbl.textContent = 'Nama Categorize (mis. Kerja, Kampus, Tugas, Proyek)';
     const nameIn = document.createElement('input');
     nameIn.className = 'wad-pm-input';
     nameIn.type = 'text';
@@ -1231,11 +1642,11 @@
     kwIn.className = 'wad-pm-input';
     kwIn.type = 'text';
     kwIn.value = catToEdit ? (catToEdit.keywords || []).join(', ') : '';
-    kwIn.placeholder = 'Mis: OATSIDE, SPG, Kelas, Dosen';
+    kwIn.placeholder = 'Mis: OATSIDE, Tugas, Kelas, Dosen';
 
     const pickLbl = document.createElement('div');
     pickLbl.className = 'wad-pm-label';
-    pickLbl.textContent = 'Pilih Grup / Chat & Pin Tanpa Batas ke Categorize Ini';
+    pickLbl.textContent = `Pilih Grup / Chat & Pin Tanpa Batas (${detectedChats.length} chat terbaca)`;
 
     const filterBar = document.createElement('div');
     filterBar.className = 'wad-pm-filter-bar';
@@ -1264,16 +1675,18 @@
     countSpan.style.fontSize = '12px';
     countSpan.style.color = 'var(--wad-muted)';
 
-    const mergedMap = new Map();
-    detectedChats.forEach((c) => mergedMap.set(c.title.toLowerCase(), c));
-    selectedSet.forEach((name) => {
-      if (!mergedMap.has(name.toLowerCase())) {
-        mergedMap.set(name.toLowerCase(), { title: name, isGroup: false, community: '' });
-      }
-    });
-    const allCandidates = Array.from(mergedMap.values());
-
     const renderChecklist = () => {
+      mergeChatsFromDomAndVault();
+      const mergedMap = new Map();
+      detectedChats.forEach((c) => mergedMap.set(c.title.toLowerCase(), c));
+      selectedSet.forEach((name) => {
+        if (!mergedMap.has(name.toLowerCase())) {
+          mergedMap.set(name.toLowerCase(), { title: name, isGroup: false, community: '' });
+        }
+      });
+      const allCandidates = Array.from(mergedMap.values());
+      pickLbl.textContent = `Pilih Grup / Chat & Pin Tanpa Batas (${allCandidates.length} chat terbaca)`;
+
       const q = filterInput.value.trim().toLowerCase();
       const kwList = kwIn.value
         .split(/[,;|]/)
@@ -1294,14 +1707,14 @@
 
       if (filtered.length === 0) {
         const empty = document.createElement('div');
-        empty.className = 'wad-row-sub';
-        empty.style.padding = '12px 8px';
-        empty.textContent = 'Tidak ada grup/chat cocok. Gulir daftar chat WhatsApp agar lebih banyak terbaca.';
+        empty.className = 'wad-empty-msg';
+        empty.textContent =
+          'Tidak ada grup/chat cocok dengan pencarian ini. Kamu bisa pakai kolom "Kata Kunci Otomatis" di atas atau klik Sinkron.';
         chatList.appendChild(empty);
         return;
       }
 
-      filtered.forEach((item) => {
+      filtered.slice(0, 120).forEach((item) => {
         const row = document.createElement('div');
         row.className = 'wad-pm-chat-row';
 
@@ -1340,10 +1753,10 @@
         nm.className = 'wad-pm-chat-name';
         nm.textContent = isAuto ? `${item.title} (auto)` : item.title;
         textWrap.appendChild(nm);
-        if (item.community) {
+        if (item.community || item.isGroup) {
           const cm = document.createElement('span');
           cm.className = 'wad-pm-chat-comm';
-          cm.textContent = item.community;
+          cm.textContent = item.community ? `Grup · ${item.community}` : 'Grup';
           textWrap.appendChild(cm);
         }
 
@@ -1515,15 +1928,20 @@
     vTitle.textContent = `🔒 Brankas Akun: ${state.vaultAccount}`;
     const vSub = document.createElement('div');
     vSub.className = 'wad-dlp-sub';
-    vSub.textContent = `Tersimpan lokal: ${state.vaultMessages} pesan & ${state.vaultFiles} file terindeks. Jika terjadi logout lalu login ulang di nomor yang sama, seluruh Categorize, riwayat Cari Pintar, dan file unduhan tetap utuh.`;
+    vSub.textContent = `Tersimpan lokal: ${detectedChats.length} chat · ${state.vaultMessages} pesan · ${state.vaultFiles} file terindeks. Selama login ulang di nomor yang sama, Categorize, riwayat Cari Pintar, dan file unduhan tetap utuh.`;
     const vBtns = document.createElement('div');
     vBtns.className = 'wad-dlp-actions';
+    const syncBtn = document.createElement('button');
+    syncBtn.type = 'button';
+    syncBtn.className = 'wad-btn';
+    syncBtn.textContent = '↻ Sinkron Indeks Sekarang';
+    syncBtn.addEventListener('click', () => scanWhatsAppIndexedDb(true));
     const openVaultBtn = document.createElement('button');
     openVaultBtn.type = 'button';
     openVaultBtn.className = 'wad-btn';
     openVaultBtn.textContent = 'Buka Folder Brankas';
     openVaultBtn.addEventListener('click', () => sendIpc('open_vault_dir'));
-    vBtns.appendChild(openVaultBtn);
+    vBtns.append(syncBtn, openVaultBtn);
     secVault.append(vTitle, vSub, vBtns);
 
     dlVaultPopoverEl.append(head, secDl, secVault);
@@ -1541,29 +1959,146 @@
     }
   };
 
-  // --- Apply Categorize Filtering & Unlimited Pin Stacking on #pane-side ---
-  const applyCategorizeFilter = () => {
-    const rows = getChatRows();
-    if (rows.length === 0) return;
+  // --- Full Native Categorize Chat List View (Displays ALL chats in Categorize, Pinned first!) ---
+  const initialsFor = (name) => {
+    const words = cleanField(name)
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return 'WA';
+  };
+
+  const renderCategorizeListOverlay = () => {
+    const pane = document.getElementById('pane-side');
+    if (!pane || !catListOverlayEl) return;
 
     const activeCat = state.portals.find((p) => p.id === activeCatId) || null;
-    const unreadByCat = new Map();
-    state.portals.forEach((p) => unreadByCat.set(p.id, 0));
+    if (!activeCat) {
+      catListOverlayEl.classList.remove('open');
+      pane.style.display = '';
+      return;
+    }
 
-    const matchedRows = [];
-    const seenMap = new Map();
-    detectedChats.forEach((c) => seenMap.set(c.title.toLowerCase(), c));
+    pane.style.display = 'none';
+    catListOverlayEl.classList.add('open');
+    mergeChatsFromDomAndVault();
 
-    rows.forEach((row) => {
-      const info = extractRowInfo(row);
-      if (info.title) {
-        seenMap.set(info.title.toLowerCase(), {
-          title: info.title,
-          isGroup: info.isGroup,
-          community: info.community,
+    // Combine matching known chats + any manually added chats not yet in detectedChats
+    const matchedMap = new Map();
+    detectedChats.forEach((c) => {
+      if (catMatchesChat(activeCat, c.title, c.community)) {
+        matchedMap.set(c.title.toLowerCase(), c);
+      }
+    });
+    (activeCat.chats || []).forEach((name) => {
+      const low = name.trim().toLowerCase();
+      if (low && !matchedMap.has(low)) {
+        matchedMap.set(low, {
+          title: name.trim(),
+          isGroup: false,
+          community: '',
+          preview: '',
+          time: '',
+          ts: 0,
+          unread: 0,
         });
       }
+    });
 
+    const items = Array.from(matchedMap.values()).sort((a, b) => {
+      const pa = catIsPinned(activeCat, a.title);
+      const pb = catIsPinned(activeCat, b.title);
+      if (pa !== pb) return pa ? -1 : 1;
+      if ((b.unread > 0) !== (a.unread > 0)) return b.unread > 0 ? 1 : -1;
+      return (b.ts || 0) - (a.ts || 0) || a.title.localeCompare(b.title);
+    });
+
+    catListOverlayEl.textContent = '';
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'wad-cl-empty';
+      const msg = document.createElement('div');
+      msg.textContent = `Belum ada grup atau chat di Categorize "${activeCat.name}".`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wad-btn primary';
+      btn.textContent = '+ Pilih Grup & Chat Sekarang';
+      btn.addEventListener('click', () => openCategorizeModal(activeCat, null));
+      empty.append(msg, btn);
+      catListOverlayEl.appendChild(empty);
+      return;
+    }
+
+    items.forEach((c) => {
+      const pinned = catIsPinned(activeCat, c.title);
+      const row = document.createElement('div');
+      row.className = pinned ? 'wad-cl-row pinned' : 'wad-cl-row';
+      row.addEventListener('click', () => jumpToChatByName(c.title));
+
+      const avatar = document.createElement('div');
+      avatar.className = 'wad-cl-avatar';
+      avatar.textContent = initialsFor(c.title);
+
+      const main = document.createElement('div');
+      main.className = 'wad-cl-main';
+
+      if (c.community) {
+        const comm = document.createElement('div');
+        comm.className = 'wad-cl-comm';
+        comm.textContent = c.community;
+        main.appendChild(comm);
+      }
+
+      const top = document.createElement('div');
+      top.className = 'wad-cl-top';
+      const nm = document.createElement('div');
+      nm.className = 'wad-cl-name';
+      nm.textContent = pinned ? `📌 ${c.title}` : c.title;
+      const tm = document.createElement('div');
+      tm.className = 'wad-cl-time';
+      tm.textContent = c.time || '';
+      top.append(nm, tm);
+
+      const bot = document.createElement('div');
+      bot.className = 'wad-cl-bot';
+      const prev = document.createElement('div');
+      prev.className = 'wad-cl-prev';
+      prev.textContent = c.preview || (c.isGroup ? 'Grup WhatsApp' : 'Chat WhatsApp');
+
+      const actions = document.createElement('div');
+      actions.className = 'wad-cl-actions';
+      if (c.unread > 0) {
+        const b = document.createElement('span');
+        b.className = 'wad-ptab-badge';
+        b.textContent = String(c.unread);
+        actions.appendChild(b);
+      }
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = pinned ? 'wad-mini-btn pinned' : 'wad-mini-btn';
+      pinBtn.title = pinned ? 'Lepas pin di Categorize ini' : 'Pin di paling atas Categorize ini';
+      pinBtn.textContent = pinned ? '📌' : 'Pin';
+      pinBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        sendIpc(`portal_toggle_pin:${activeCat.id}\t${cleanField(c.title)}`);
+      });
+      actions.appendChild(pinBtn);
+
+      bot.append(prev, actions);
+      main.append(top, bot);
+      row.append(avatar, main);
+      catListOverlayEl.appendChild(row);
+    });
+  };
+
+  // --- Attach hover assign buttons on native #pane-side rows & update unread badges ---
+  const syncPaneSideDecorations = () => {
+    const rows = getChatRows();
+    rows.forEach((row) => {
+      const info = extractRowInfo(row);
       if (info.title && !row.querySelector('.wad-row-portal-btn')) {
         if (getComputedStyle(row).position === 'static') {
           row.style.position = 'relative';
@@ -1582,64 +2117,21 @@
         });
         row.appendChild(tagBtn);
       }
-
-      if (info.title && info.unread > 0) {
-        state.portals.forEach((p) => {
-          if (catMatchesChat(p, info.title, info.community)) {
-            unreadByCat.set(p.id, (unreadByCat.get(p.id) || 0) + 1);
-          }
-        });
-      }
-
-      if (!activeCat) {
-        row.classList.remove('wad-row-hidden');
-        if (row.dataset.wadOrigTransform !== undefined) {
-          row.style.transform = row.dataset.wadOrigTransform;
-          delete row.dataset.wadOrigTransform;
-        }
-        const pinDot = row.querySelector('.wad-chat-pin-dot');
-        if (pinDot) pinDot.remove();
-        return;
-      }
-
-      if (row.dataset.wadOrigTransform === undefined) {
-        row.dataset.wadOrigTransform = row.style.transform || '';
-      }
-
-      const matches = info.title && catMatchesChat(activeCat, info.title, info.community);
-      if (matches) {
-        row.classList.remove('wad-row-hidden');
-        const pinned = catIsPinned(activeCat, info.title);
-        matchedRows.push({ row, pinned, origY: parseTransformY(row.dataset.wadOrigTransform) });
-        let pinDot = row.querySelector('.wad-chat-pin-dot');
-        if (pinned && !pinDot) {
-          pinDot = document.createElement('div');
-          pinDot.className = 'wad-chat-pin-dot';
-          row.appendChild(pinDot);
-        } else if (!pinned && pinDot) {
-          pinDot.remove();
-        }
-      } else {
-        row.classList.add('wad-row-hidden');
-        const pinDot = row.querySelector('.wad-chat-pin-dot');
-        if (pinDot) pinDot.remove();
-      }
     });
 
-    detectedChats = Array.from(seenMap.values()).slice(0, 260);
-
-    if (activeCat && matchedRows.length > 0) {
-      matchedRows.sort((a, b) => {
-        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        return a.origY - b.origY;
-      });
-      const rowHeight = Math.max(66, Math.round(matchedRows[0].row.getBoundingClientRect().height || 72));
-      matchedRows.forEach((entry, idx) => {
-        entry.row.style.transform = `translateY(${idx * rowHeight}px)`;
-      });
-    }
-
+    mergeChatsFromDomAndVault();
     if (catBarEl) {
+      const unreadByCat = new Map();
+      state.portals.forEach((p) => unreadByCat.set(p.id, 0));
+      detectedChats.forEach((c) => {
+        if (c.unread > 0) {
+          state.portals.forEach((p) => {
+            if (catMatchesChat(p, c.title, c.community)) {
+              unreadByCat.set(p.id, (unreadByCat.get(p.id) || 0) + 1);
+            }
+          });
+        }
+      });
       catBarEl.querySelectorAll('[data-wad-pid]').forEach((btn) => {
         const pid = btn.getAttribute('data-wad-pid');
         const count = unreadByCat.get(pid) || 0;
@@ -1658,11 +2150,6 @@
     }
   };
 
-  const parseTransformY = (transformStr) => {
-    const m = String(transformStr || '').match(/translateY\(([\d.]+)px\)/i);
-    return m ? parseFloat(m[1]) : 0;
-  };
-
   const renderCategorizeBar = () => {
     if (!catBarEl || !catToolsEl) return;
     if (activeCatId && !state.portals.some((p) => p.id === activeCatId)) {
@@ -1678,7 +2165,7 @@
     allBtn.addEventListener('click', () => {
       activeCatId = '';
       renderCategorizeBar();
-      applyCategorizeFilter();
+      renderCategorizeListOverlay();
     });
     catBarEl.appendChild(allBtn);
 
@@ -1697,7 +2184,7 @@
       btn.addEventListener('click', () => {
         activeCatId = cat.id;
         renderCategorizeBar();
-        applyCategorizeFilter();
+        renderCategorizeListOverlay();
       });
       btn.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
@@ -1717,7 +2204,7 @@
             run: () => {
               activeCatId = cat.id;
               renderCategorizeBar();
-              applyCategorizeFilter();
+              renderCategorizeListOverlay();
               jumpToNextUnreadInActiveCat();
             },
           },
@@ -1744,7 +2231,6 @@
     addBtn.addEventListener('click', () => openCategorizeModal(null, null));
     catBarEl.appendChild(addBtn);
 
-    // Row 2: Slim 1-click native action strip exposing all smart tools visibly without clutter
     catToolsEl.textContent = '';
     const activeCat = state.portals.find((p) => p.id === activeCatId) || null;
 
@@ -1812,17 +2298,16 @@
     });
     catToolsEl.appendChild(dlChip);
 
-    applyCategorizeFilter();
+    syncPaneSideDecorations();
   };
 
   const jumpToNextUnreadInActiveCat = () => {
+    mergeChatsFromDomAndVault();
     const activeCat = state.portals.find((p) => p.id === activeCatId) || null;
-    const rows = getChatRows().filter((row) => {
-      const info = extractRowInfo(row);
-      if (!info.title || info.unread <= 0) return false;
-      return !activeCat || catMatchesChat(activeCat, info.title, info.community);
-    });
-    if (rows.length === 0) {
+    const unreadChats = detectedChats.filter(
+      (c) => c.unread > 0 && (!activeCat || catMatchesChat(activeCat, c.title, c.community))
+    );
+    if (unreadChats.length === 0) {
       showToast(
         activeCat
           ? `Semua chat di Categorize "${activeCat.name}" sudah dibaca`
@@ -1830,45 +2315,77 @@
       );
       return;
     }
-    const target = rows[unreadCursor % rows.length];
+    const target = unreadChats[unreadCursor % unreadChats.length];
     unreadCursor += 1;
-    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    const clickable = target.querySelector('[role="gridcell"]') || target;
-    clickable.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    clickable.click();
+    jumpToChatByName(target.title);
+  };
+
+  // --- Reliable 1-Click Jump to Any Chat (Even if buried #200 down WhatsApp's virtual list!) ---
+  const clickMatchingDomRow = (targetLow) => {
+    const rows = getChatRows();
+    const match =
+      rows.find((r) => extractRowInfo(r).title.toLowerCase() === targetLow) ||
+      rows.find((r) => extractRowInfo(r).title.toLowerCase().includes(targetLow));
+    if (!match) return false;
+    const clickEl = match.querySelector('[role="gridcell"]') || match;
+    clickEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    clickEl.click();
+    return true;
   };
 
   const jumpToChatByName = (chatName) => {
-    const targetLow = String(chatName || '').trim().toLowerCase();
+    const targetLow = cleanField(chatName).toLowerCase();
     if (!targetLow) return;
-    const rows = getChatRows();
-    const direct = rows.find((r) => extractRowInfo(r).title.toLowerCase() === targetLow);
-    if (direct) {
-      if (activeCatId) {
-        activeCatId = '';
-        renderCategorizeBar();
-        applyCategorizeFilter();
-      }
-      direct.scrollIntoView({ block: 'center' });
-      const clickEl = direct.querySelector('[role="gridcell"]') || direct;
-      clickEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      clickEl.click();
+
+    const pane = document.getElementById('pane-side');
+    const wasHidden = pane && pane.style.display === 'none';
+    if (wasHidden) pane.style.display = '';
+
+    if (clickMatchingDomRow(targetLow)) {
+      if (wasHidden) pane.style.display = 'none';
       return;
     }
+
+    // Chat is scrolled outside the virtualized viewport: use WhatsApp's native search bar,
+    // click the surfaced result automatically, then restore clean state.
     const waSearch = findWaSearchInput();
-    if (waSearch) {
-      waSearch.focus();
-      try {
-        if (waSearch.tagName === 'INPUT') {
-          waSearch.value = chatName;
-          waSearch.dispatchEvent(new Event('input', { bubbles: true }));
-        } else {
-          document.execCommand('selectAll', false);
-          document.execCommand('insertText', false, chatName);
-        }
-      } catch (_) {}
-      showToast(`Mencari chat "${chatName}" di WhatsApp...`);
+    if (!waSearch) {
+      if (wasHidden) pane.style.display = 'none';
+      return;
     }
+    waSearch.focus();
+    try {
+      if (waSearch.tagName === 'INPUT') {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(waSearch, chatName);
+        else waSearch.value = chatName;
+        waSearch.dispatchEvent(new Event('input', { bubbles: true }));
+      } else {
+        document.execCommand('selectAll', false);
+        document.execCommand('insertText', false, chatName);
+      }
+    } catch (_) {}
+
+    setTimeout(() => {
+      clickMatchingDomRow(targetLow);
+      setTimeout(() => {
+        try {
+          if (waSearch.tagName === 'INPUT') {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(waSearch, '');
+            else waSearch.value = '';
+            waSearch.dispatchEvent(new Event('input', { bubbles: true }));
+          } else {
+            waSearch.focus();
+            document.execCommand('selectAll', false);
+            document.execCommand('delete', false);
+          }
+          const backBtn = document.querySelector('#side button[aria-label*="Kembali"], #side button[aria-label*="Back"], #side button[aria-label*="Batalkan"]');
+          if (backBtn) backBtn.click();
+        } catch (_) {}
+        if (activeCatId && pane) pane.style.display = 'none';
+      }, 220);
+    }, 420);
   };
 
   // --- Smart Search Panel ---
@@ -1888,6 +2405,22 @@
   const scheduleSmartSearch = () => {
     clearTimeout(smartSearchTimer);
     smartSearchTimer = setTimeout(triggerSmartSearch, 90);
+  };
+
+  const resetSmartFilters = () => {
+    smartState.text = '';
+    smartState.kind = 'all';
+    smartState.scope = 'all';
+    smartState.portalId = '';
+    smartState.sender = '';
+    smartState.datePreset = 'any';
+    smartState.dateFrom = '';
+    smartState.dateTo = '';
+    if (smartInputEl) smartInputEl.value = '';
+    if (smartSenderInputEl) smartSenderInputEl.value = '';
+    if (smartDateRowEl) smartDateRowEl.classList.remove('open');
+    refreshSmartFilterHighlights();
+    triggerSmartSearch();
   };
 
   const applyDatePreset = (preset) => {
@@ -1911,9 +2444,7 @@
       smartState.dateFrom = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
       smartState.dateTo = today;
     }
-    if (smartDateRowEl) {
-      smartDateRowEl.classList.toggle('open', preset === 'custom');
-    }
+    if (smartDateRowEl) smartDateRowEl.classList.toggle('open', preset === 'custom');
     if (smartDateFromEl) smartDateFromEl.value = smartState.dateFrom;
     if (smartDateToEl) smartDateToEl.value = smartState.dateTo;
     refreshSmartFilterHighlights();
@@ -1962,7 +2493,8 @@
     if (smartBtnEl) smartBtnEl.classList.add('active');
     renderCategorizeBar();
     refreshSmartFilterHighlights();
-    passiveVaultScan();
+    passiveDomVaultScan();
+    if (Date.now() - lastIdbScanAt > 8000) scanWhatsAppIndexedDb(false);
     triggerSmartSearch();
     if (smartInputEl) {
       smartInputEl.value = smartState.text;
@@ -1999,29 +2531,43 @@
     });
 
     const stats = resp.stats || {};
+    state.vaultMessages = stats.messages || state.vaultMessages;
+    state.vaultFiles = stats.files || state.vaultFiles;
     smartFooterEl.textContent = '';
     const leftInfo = document.createElement('span');
-    leftInfo.textContent = `🔒 Brankas ${stats.account || state.vaultAccount} · ${stats.messages || 0} pesan · ${stats.files || 0} file aman lokal`;
+    leftInfo.textContent = `🔒 Brankas ${stats.account || state.vaultAccount} · ${stats.messages || 0} pesan · ${stats.files || 0} file`;
+
+    const rightBtns = document.createElement('div');
+    rightBtns.style.display = 'flex';
+    rightBtns.style.gap = '5px';
+
+    const syncBtn = document.createElement('button');
+    syncBtn.type = 'button';
+    syncBtn.className = 'wad-mini-btn';
+    syncBtn.textContent = '↻ Sinkron';
+    syncBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      scanWhatsAppIndexedDb(true);
+    });
+
     const dlLink = document.createElement('button');
     dlLink.type = 'button';
     dlLink.className = 'wad-mini-btn';
-    dlLink.textContent = '⚙ Unduhan & Brankas';
+    dlLink.textContent = '⚙ Unduhan';
     dlLink.addEventListener('click', (ev) => {
       ev.stopPropagation();
       toggleDlPopover();
     });
-    smartFooterEl.appendChild(leftInfo);
-    smartFooterEl.appendChild(dlLink);
+    rightBtns.append(syncBtn, dlLink);
+    smartFooterEl.append(leftInfo, rightBtns);
 
     smartListEl.textContent = '';
     const items = resp.items || [];
     if (items.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'wad-row-sub';
-      empty.style.padding = '22px 12px';
-      empty.style.textAlign = 'center';
+      empty.className = 'wad-empty-msg';
       empty.textContent =
-        'Belum ada hasil cocok untuk filter ini. Buka chat atau unduh file agar terindeks otomatis ke Brankas Lokal nomor kamu.';
+        'Belum ada hasil cocok untuk filter ini. Klik "↻ Sinkron" di bawah untuk memindai riwayat lokal WhatsApp, atau ubah filter.';
       smartListEl.appendChild(empty);
       return;
     }
@@ -2054,8 +2600,7 @@
       const metaEl = document.createElement('div');
       metaEl.className = 'wad-res-meta';
       metaEl.textContent = `${it.date}${it.time ? ' · ' + it.time : ''}`;
-      top.appendChild(chatEl);
-      top.appendChild(metaEl);
+      top.append(chatEl, metaEl);
 
       const body = document.createElement('div');
       body.className = 'wad-res-body';
@@ -2103,13 +2648,10 @@
           ev.stopPropagation();
           sendIpc(`reveal_file:${it.localPath}`);
         });
-        foot.appendChild(openBtn);
-        foot.appendChild(revBtn);
+        foot.append(openBtn, revBtn);
       }
 
-      row.appendChild(top);
-      row.appendChild(body);
-      row.appendChild(foot);
+      row.append(top, body, foot);
       smartListEl.appendChild(row);
     });
   };
@@ -2142,9 +2684,7 @@
       catBarEl.addEventListener(
         'wheel',
         (ev) => {
-          if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
-            catBarEl.scrollLeft += ev.deltaY;
-          }
+          if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) catBarEl.scrollLeft += ev.deltaY;
         },
         { passive: true }
       );
@@ -2152,16 +2692,20 @@
       catToolsEl = document.createElement('div');
       catToolsEl.id = 'wad-cat-tools';
 
-      catWrapEl.appendChild(catBarEl);
-      catWrapEl.appendChild(catToolsEl);
+      catWrapEl.append(catBarEl, catToolsEl);
       pane.parentNode.insertBefore(catWrapEl, pane);
+
+      catListOverlayEl = document.createElement('div');
+      catListOverlayEl.id = 'wad-cat-list';
+      pane.parentNode.insertBefore(catListOverlayEl, pane.nextSibling);
+
       renderCategorizeBar();
+      renderCategorizeListOverlay();
     }
 
     if (!smartBtnEl || !smartBtnEl.isConnected) {
       const searchIn = findWaSearchInput();
       if (searchIn) {
-        // Walk up to the rounded pill container around the search input.
         let host = searchIn.parentElement;
         while (host && host !== side) {
           const r = host.getBoundingClientRect();
@@ -2169,9 +2713,7 @@
           host = host.parentElement;
         }
         if (host && host !== side) {
-          if (getComputedStyle(host).position === 'static') {
-            host.style.position = 'relative';
-          }
+          if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
           smartBtnEl = document.createElement('button');
           smartBtnEl.id = 'wad-smart-btn';
           smartBtnEl.type = 'button';
@@ -2190,7 +2732,28 @@
     }
   };
 
-  // --- Passive Account Detector (localStorage + self-chat fallback), Active Chat & Vault Indexer ---
+  // --- Accurate Account Detector & Fixed #main Header Active Chat Tracker ---
+  const extractMainHeaderChatTitle = () => {
+    // 1. Prefer the currently selected row in #pane-side if available
+    const selectedRow = document.querySelector('#pane-side [aria-selected="true"]');
+    if (selectedRow) {
+      const info = extractRowInfo(selectedRow);
+      if (info.title && !isJunkTitle(info.title)) return info.title;
+    }
+    // 2. Fallback: read the top-most non-status heading text in #main header
+    const header = document.querySelector('#main header');
+    if (!header) return '';
+    const candidates = Array.from(header.querySelectorAll('span[dir="auto"], span[title], div[role="button"] span'))
+      .map((el) => ({
+        text: cleanField(el.getAttribute('title') || el.textContent || ''),
+        rect: el.getBoundingClientRect(),
+        inBtn: Boolean(el.closest('button')),
+      }))
+      .filter((x) => x.text && !x.inBtn && x.rect.height > 0 && !isJunkTitle(x.text))
+      .sort((a, b) => a.rect.top - b.rect.top);
+    return candidates.length > 0 ? candidates[0].text : '';
+  };
+
   const detectAccountAndActiveChat = () => {
     try {
       let rawWid =
@@ -2201,9 +2764,7 @@
         const selfChat = detectedChats.find(
           (c) => /\((anda|you)\)\s*$/i.test(c.title) && /\d{7,}/.test(c.title.replace(/\D/g, ''))
         );
-        if (selfChat) {
-          rawWid = selfChat.title.replace(/\D/g, '');
-        }
+        if (selfChat) rawWid = selfChat.title.replace(/\D/g, '');
       }
       if (rawWid && rawWid !== lastBoundAccount) {
         lastBoundAccount = rawWid;
@@ -2215,15 +2776,14 @@
     if (main) {
       const header = main.querySelector('header');
       if (header) {
-        const titleEl = header.querySelector('span[dir="auto"][title]') || header.querySelector('span[title]');
-        const chatTitle = titleEl ? (titleEl.getAttribute('title') || titleEl.textContent || '').trim() : '';
+        const chatTitle = extractMainHeaderChatTitle();
         const headerText = (header.innerText || '').toLowerCase();
         const isGroup =
           headerText.includes(',') ||
           headerText.includes('peserta') ||
           headerText.includes('member') ||
-          headerText.includes('klik di sini untuk info grup') ||
-          headerText.includes('click here for group info');
+          headerText.includes('info grup') ||
+          headerText.includes('group info');
         if (chatTitle && (chatTitle !== lastActiveChat || isGroup !== lastActiveIsGroup)) {
           lastActiveChat = chatTitle;
           lastActiveIsGroup = isGroup;
@@ -2237,7 +2797,7 @@
     const m = String(pre || '').match(/\[([^\]]+)\]\s*([^:]+):/);
     if (!m) return null;
     const stamp = m[1];
-    const sender = m[2].trim();
+    const sender = cleanField(m[2]);
     const timeM = stamp.match(/(\d{1,2}[:.]\d{2})/);
     const timeHm = timeM ? timeM[1].replace('.', ':').padStart(5, '0') : '';
     const dateM = stamp.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
@@ -2264,17 +2824,16 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
-  const passiveVaultScan = () => {
+  const passiveDomVaultScan = () => {
     if (state.locked) return;
     const batch = [];
     const today = localTodayYmd();
 
-    // 1. Seed index from visible #pane-side chat list previews so Smart Search works immediately.
     const rows = getChatRows();
     for (const row of rows) {
-      if (batch.length >= 30) break;
+      if (batch.length >= 25) break;
       const info = extractRowInfo(row);
-      if (!info.title || !info.preview) continue;
+      if (!info.title || isJunkTitle(info.title) || !info.preview) continue;
       const lower = info.preview.toLowerCase();
       if (lower.includes('sekali lihat') || lower.includes('view once')) continue;
 
@@ -2288,21 +2847,10 @@
       const fileM = body.match(
         /[^\n\r]{1,120}\.(pdf|xlsx|xls|csv|docx|doc|pptx|ppt|zip|rar|mp4|mp3|ogg|jpg|jpeg|png|webp)\b/i
       );
-      const fileName = fileM ? fileM[0].trim() : '';
-      let explicitKind = '';
-      if (!fileName) {
-        if (row.querySelector('[data-icon*="status-image"], [data-icon*="media-image"]') || lower.includes('foto')) {
-          explicitKind = 'image';
-        } else if (row.querySelector('[data-icon*="status-ptt"], [data-icon*="audio"]') || lower.includes('pesan suara')) {
-          explicitKind = 'voice';
-        } else if (row.querySelector('[data-icon*="status-video"]') || lower.includes('video')) {
-          explicitKind = 'video';
-        } else if (row.querySelector('[data-icon*="status-document"]')) {
-          explicitKind = 'file';
-        }
-      }
+      const fileName = fileM ? fileM[0].trim() : info.rowMediaKind === 'file' ? body.slice(0, 90) : '';
+      const explicitKind = fileM ? '' : info.rowMediaKind;
 
-      const key = `row|${info.title}|${sender}|${info.timeHm}|${fileName}|${body.slice(0, 44)}`;
+      const key = `row|${info.title}|${sender}|${info.timeHm}|${explicitKind}|${fileName}|${body.slice(0, 44)}`;
       if (ingestedKeys.has(key)) continue;
       ingestedKeys.add(key);
 
@@ -2320,13 +2868,12 @@
       );
     }
 
-    // 2. Index open chat message bubbles with exact sender, date, time, and attachments.
     const main = document.getElementById('main');
-    if (main && lastActiveChat) {
+    if (main && lastActiveChat && !isJunkTitle(lastActiveChat)) {
       const bubbles = main.querySelectorAll('[data-pre-plain-text]');
       for (const el of bubbles) {
         if (batch.length >= 60) break;
-        const rawText = (el.innerText || '').trim();
+        const rawText = cleanField(el.innerText || '');
         const lower = rawText.toLowerCase();
         if (!rawText || lower.includes('sekali lihat') || lower.includes('view once')) continue;
 
@@ -2343,11 +2890,12 @@
         let explicitKind = '';
         if (!fileName) {
           if (el.querySelector('img[src^="blob:"], img[src^="data:image"]')) explicitKind = 'image';
-          else if (el.querySelector('audio, span[data-icon="audio-play"], span[data-icon="ptt-status"]')) explicitKind = 'voice';
-          else if (el.querySelector('video, span[data-icon="media-play"]')) explicitKind = 'video';
+          else if (el.querySelector('audio, span[data-icon*="audio"], span[data-icon*="ptt"]')) explicitKind = 'voice';
+          else if (el.querySelector('video, span[data-icon*="video"], span[data-icon*="media-play"]')) explicitKind = 'video';
+          else if (el.querySelector('[data-icon*="doc"], [data-icon*="description"]')) explicitKind = 'file';
         }
 
-        const key = `msg|${lastActiveChat}|${sender}|${dateYmd}|${timeHm}|${fileName}|${rawText.slice(0, 48)}`;
+        const key = `msg|${lastActiveChat}|${sender}|${dateYmd}|${timeHm}|${explicitKind}|${fileName}|${rawText.slice(0, 48)}`;
         if (ingestedKeys.has(key)) continue;
         ingestedKeys.add(key);
 
@@ -2424,10 +2972,18 @@
       },
       {
         title: '+ Buat Categorize & Pilih Grup / Chat',
-        sub: 'Kelompokkan grup Kerja, Kampus, Proyek ke satu tab rapi',
+        sub: 'Kelompokkan grup Kerja, Kampus, Tugas ke satu tab rapi',
         run: () => {
           closePalette();
           openCategorizeModal(null, null);
+        },
+      },
+      {
+        title: 'Sinkron Ulang Indeks Chat & File Lokal (Brankas)',
+        sub: 'Pindai ulang daftar grup, pesan, dan lampiran dari cache lokal WhatsApp',
+        run: () => {
+          closePalette();
+          scanWhatsAppIndexedDb(true);
         },
       },
       {
@@ -2616,8 +3172,7 @@
     listEl.textContent = '';
     if (currentEntries.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'wad-row-sub';
-      empty.style.padding = '16px 12px';
+      empty.className = 'wad-empty-msg';
       empty.textContent = 'Tidak ada hasil. Ketik nomor HP (mis. 0812...) untuk chat langsung.';
       listEl.appendChild(empty);
       return;
@@ -2640,8 +3195,7 @@
       const sub = document.createElement('div');
       sub.className = 'wad-row-sub';
       sub.textContent = entry.sub;
-      main.appendChild(title);
-      main.appendChild(sub);
+      main.append(title, sub);
 
       const right = document.createElement('div');
       right.className = 'wad-row-right';
@@ -2670,8 +3224,7 @@
         right.appendChild(del);
       }
 
-      row.appendChild(main);
-      row.appendChild(right);
+      row.append(main, right);
       listEl.appendChild(row);
     });
   };
@@ -2735,13 +3288,17 @@
         closeSmartSearch();
       }
     });
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'wad-mini-btn';
+    resetBtn.textContent = 'Reset';
+    resetBtn.addEventListener('click', resetSmartFilters);
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'wad-del';
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', closeSmartSearch);
-    head.appendChild(smartInputEl);
-    head.appendChild(closeBtn);
+    head.append(smartInputEl, resetBtn, closeBtn);
 
     smartChipsEl = document.createElement('div');
     smartChipsEl.className = 'wad-sp-chips';
@@ -2849,10 +3406,7 @@
     });
     scopeRow.appendChild(smartSenderInputEl);
 
-    filters.appendChild(kindRow);
-    filters.appendChild(datePresetRow);
-    filters.appendChild(smartDateRowEl);
-    filters.appendChild(scopeRow);
+    filters.append(kindRow, datePresetRow, smartDateRowEl, scopeRow);
 
     smartListEl = document.createElement('div');
     smartListEl.id = 'wad-smart-list';
@@ -2860,11 +3414,7 @@
     smartFooterEl = document.createElement('div');
     smartFooterEl.id = 'wad-smart-footer';
 
-    smartPanelEl.appendChild(head);
-    smartPanelEl.appendChild(smartChipsEl);
-    smartPanelEl.appendChild(filters);
-    smartPanelEl.appendChild(smartListEl);
-    smartPanelEl.appendChild(smartFooterEl);
+    smartPanelEl.append(head, smartChipsEl, filters, smartListEl, smartFooterEl);
     document.body.appendChild(smartPanelEl);
   };
 
@@ -2925,8 +3475,7 @@
     escHint.className = 'wad-kbd';
     escHint.textContent = 'ESC';
 
-    head.appendChild(searchInput);
-    head.appendChild(escHint);
+    head.append(searchInput, escHint);
 
     listEl = document.createElement('div');
     listEl.id = 'wad-list';
@@ -2971,20 +3520,14 @@
     saveBtn.className = 'wad-btn primary';
     saveBtn.textContent = 'Simpan Template';
 
-    addActions.appendChild(cancelBtn);
-    addActions.appendChild(saveBtn);
-    addForm.appendChild(titleInput);
-    addForm.appendChild(bodyInput);
-    addForm.appendChild(addActions);
+    addActions.append(cancelBtn, saveBtn);
+    addForm.append(titleInput, bodyInput, addActions);
 
     const foot = document.createElement('div');
     foot.id = 'wad-foot';
     foot.textContent = 'Ctrl+Shift+F Cari Pintar · Alt+1..9 Categorize · Alt+U Unread · 08xx Chat Langsung';
 
-    modal.appendChild(head);
-    modal.appendChild(listEl);
-    modal.appendChild(addForm);
-    modal.appendChild(foot);
+    modal.append(head, listEl, addForm, foot);
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
@@ -3032,10 +3575,7 @@
       if (lockMsgEl) lockMsgEl.textContent = 'Meminta verifikasi Windows Hello...';
       sendIpc('unlock_hello');
     });
-    lockOverlay.appendChild(badge);
-    lockOverlay.appendChild(lTitle);
-    lockOverlay.appendChild(lockMsgEl);
-    lockOverlay.appendChild(unlockBtn);
+    lockOverlay.append(badge, lTitle, lockMsgEl, unlockBtn);
     document.body.appendChild(lockOverlay);
 
     document.addEventListener('click', (ev) => {
@@ -3064,13 +3604,16 @@
     ensureUi();
     mountNativeSidebarHooks();
     detectAccountAndActiveChat();
+    setTimeout(() => scanWhatsAppIndexedDb(false), 1800);
+    setTimeout(() => scanWhatsAppIndexedDb(false), 5500);
     setInterval(() => {
       syncTheme();
       mountNativeSidebarHooks();
-      applyCategorizeFilter();
+      syncPaneSideDecorations();
       detectAccountAndActiveChat();
-    }, 850);
-    setInterval(passiveVaultScan, 2200);
+    }, 900);
+    setInterval(passiveDomVaultScan, 2500);
+    setInterval(() => scanWhatsAppIndexedDb(false), 25000);
   };
 
   if (document.readyState === 'loading') {
@@ -3104,7 +3647,7 @@
           else if (state.portals[idx - 1]) activeCatId = state.portals[idx - 1].id;
           else return;
           renderCategorizeBar();
-          applyCategorizeFilter();
+          renderCategorizeListOverlay();
           return;
         }
         if (ev.key.toLowerCase() === 'u') {
@@ -3136,7 +3679,9 @@
       syncTheme();
       applyPrivacyClass();
       mountNativeSidebarHooks();
+      mergeChatsFromDomAndVault();
       renderCategorizeBar();
+      renderCategorizeListOverlay();
       refreshSmartFilterHighlights();
       if (dlVaultPopoverEl && dlVaultPopoverEl.classList.contains('open')) {
         renderDlVaultPopover();
@@ -3147,16 +3692,27 @@
           lockMsgEl.textContent = 'Verifikasi dengan Windows Hello (sidik jari / wajah / PIN) untuk melanjutkan.';
         }
       }
-      if (overlay && overlay.classList.contains('open')) {
-        renderList();
-      }
+      if (overlay && overlay.classList.contains('open')) renderList();
     }
+  };
+
+  window.__wadVaultStats = (account, msgs, files) => {
+    state.vaultAccount = account;
+    state.vaultMessages = msgs;
+    state.vaultFiles = files;
+    if (dlVaultPopoverEl && dlVaultPopoverEl.classList.contains('open')) renderDlVaultPopover();
+  };
+
+  window.__wadChatsSync = (chats) => {
+    state.vaultChats = chats || [];
+    mergeChatsFromDomAndVault();
+    if (activeCatId) renderCategorizeListOverlay();
   };
 
   window.__wadSelectCategory = (id) => {
     activeCatId = id || '';
     renderCategorizeBar();
-    applyCategorizeFilter();
+    renderCategorizeListOverlay();
   };
   window.__wadOpenPalette = () => openPalette();
   window.__wadOpenSmartSearch = () => openSmartSearch({ portalId: activeCatId });
@@ -3217,10 +3773,10 @@
   window.Notification = new Proxy(NativeNotification, {
     construct(target, args) {
       if (state.focus || state.locked) return silentNotification();
-      const rawTitle = String(args[0] || 'WhatsApp');
-      const rawBody = args.length > 1 && args[1] && args[1].body ? String(args[1].body) : 'Pesan baru';
-      const safeTitle = rawTitle.replace(/[\r\n\t]+/g, ' ').slice(0, 100);
-      const safeBody = (state.privacy ? 'Pesan baru' : rawBody).replace(/[\r\n\t]+/g, ' ').slice(0, 220);
+      const rawTitle = cleanField(args[0] || 'WhatsApp');
+      const rawBody = args.length > 1 && args[1] && args[1].body ? cleanField(args[1].body) : 'Pesan baru';
+      const safeTitle = rawTitle.slice(0, 100);
+      const safeBody = (state.privacy ? 'Pesan baru' : rawBody).slice(0, 220);
       sendIpc(`native_notify:${safeTitle}\t${safeBody}`);
       return silentNotification();
     },

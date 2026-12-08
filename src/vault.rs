@@ -150,15 +150,29 @@ pub struct SmartQuery {
     pub detected_chips: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownChat {
+    pub title: String,
+    pub is_group: bool,
+    pub community: String,
+    pub preview: String,
+    pub time_hm: String,
+    pub last_ts: i64,
+    pub unread: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Vault {
     root_dir: PathBuf,
     account_key: String,
     account_label: String,
     pub portals: Vec<Portal>,
+    pub chats: Vec<KnownChat>,
     pub records: Vec<VaultRecord>,
     record_index: HashMap<String, usize>,
+    chat_index: HashMap<String, usize>,
     dirty_records: bool,
+    dirty_chats: bool,
 }
 
 impl Vault {
@@ -169,9 +183,12 @@ impl Vault {
             account_key: "default".into(),
             account_label: "Lokal".into(),
             portals: Vec::new(),
+            chats: Vec::new(),
             records: Vec::new(),
             record_index: HashMap::new(),
+            chat_index: HashMap::new(),
             dirty_records: false,
+            dirty_chats: false,
         };
         vault.load_current();
         vault
@@ -198,6 +215,10 @@ impl Vault {
         self.account_dir().join("records.tsv")
     }
 
+    fn chats_path(&self) -> PathBuf {
+        self.account_dir().join("chats.tsv")
+    }
+
     /// Binds the vault to the active WhatsApp phone number so portals, search history,
     /// and downloaded file records survive logout and re-login on the same number.
     pub fn bind_account(&mut self, raw_wid: &str) -> bool {
@@ -206,9 +227,15 @@ impl Vault {
             return false;
         }
         self.flush_records();
+        self.flush_chats();
 
         let carry_portals = if self.account_key == "default" {
             self.portals.clone()
+        } else {
+            Vec::new()
+        };
+        let carry_chats = if self.account_key == "default" {
+            self.chats.clone()
         } else {
             Vec::new()
         };
@@ -228,24 +255,142 @@ impl Vault {
             self.save_portals();
             changed = true;
         }
+        for c in carry_chats {
+            if self.upsert_chat(c) {
+                changed = true;
+            }
+        }
         if !carry_records.is_empty() {
             for rec in carry_records {
                 if self.upsert_record_inner(rec) {
                     changed = true;
                 }
             }
-            if changed {
-                self.flush_records();
-            }
+        }
+        if changed {
+            self.flush_chats();
+            self.flush_records();
         }
         true
     }
 
     fn load_current(&mut self) {
         self.portals = load_portals(&self.portals_path());
+        self.chats = load_chats(&self.chats_path());
         self.records = load_records(&self.records_path());
         self.rebuild_index();
+        self.rebuild_chat_index();
         self.dirty_records = false;
+        self.dirty_chats = false;
+    }
+
+    fn rebuild_chat_index(&mut self) {
+        self.chat_index.clear();
+        for (idx, c) in self.chats.iter().enumerate() {
+            self.chat_index.insert(c.title.to_ascii_lowercase(), idx);
+        }
+    }
+
+    pub fn upsert_chat(&mut self, mut chat: KnownChat) -> bool {
+        chat.title = strip_bidi(&chat.title).trim().to_string();
+        chat.community = strip_bidi(&chat.community).trim().to_string();
+        chat.preview = strip_bidi(&chat.preview).trim().to_string();
+        if chat.title.is_empty() || is_junk_chat_name(&chat.title) {
+            return false;
+        }
+        let key = chat.title.to_ascii_lowercase();
+        if let Some(&idx) = self.chat_index.get(&key) {
+            let ex = &mut self.chats[idx];
+            let mut changed = false;
+            if chat.is_group && !ex.is_group {
+                ex.is_group = true;
+                changed = true;
+            }
+            if ex.community.is_empty() && !chat.community.is_empty() {
+                ex.community = chat.community;
+                changed = true;
+            }
+            if chat.last_ts >= ex.last_ts {
+                if !chat.preview.is_empty() && chat.preview != ex.preview {
+                    ex.preview = chat.preview;
+                    changed = true;
+                }
+                if !chat.time_hm.is_empty() && chat.time_hm != ex.time_hm {
+                    ex.time_hm = chat.time_hm;
+                    changed = true;
+                }
+                if chat.last_ts > ex.last_ts {
+                    ex.last_ts = chat.last_ts;
+                    changed = true;
+                }
+            }
+            if chat.unread != ex.unread {
+                ex.unread = chat.unread;
+                changed = true;
+            }
+            if changed {
+                self.dirty_chats = true;
+            }
+            return changed;
+        }
+        let idx = self.chats.len();
+        self.chat_index.insert(key, idx);
+        self.chats.push(chat);
+        self.dirty_chats = true;
+        true
+    }
+
+    pub fn flush_chats(&mut self) {
+        if !self.dirty_chats {
+            return;
+        }
+        self.chats.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.title.cmp(&b.title)));
+        if self.chats.len() > 1500 {
+            self.chats.truncate(1500);
+        }
+        self.rebuild_chat_index();
+        let dir = self.account_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = self.chats_path();
+        let tmp = path.with_extension("tmp");
+        let mut out = String::new();
+        for c in &self.chats {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                esc(&c.title),
+                if c.is_group { "1" } else { "0" },
+                esc(&c.community),
+                esc(&c.preview),
+                esc(&c.time_hm),
+                c.last_ts,
+                c.unread,
+            ));
+        }
+        if std::fs::write(&tmp, out).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+            self.dirty_chats = false;
+        }
+    }
+
+    pub fn chats_to_js(&self) -> String {
+        let mut out = String::from("[");
+        for (i, c) in self.chats.iter().take(600).enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"title\":\"{}\",\"isGroup\":{},\"community\":\"{}\",\"preview\":\"{}\",\"time\":\"{}\",\"ts\":{},\"unread\":{}}}",
+                js_escape(&c.title),
+                if c.is_group { "true" } else { "false" },
+                js_escape(&c.community),
+                js_escape(&truncate_chars(&c.preview, 90)),
+                js_escape(&c.time_hm),
+                c.last_ts,
+                c.unread,
+            ));
+        }
+        out.push(']');
+        out
     }
 
     fn rebuild_index(&mut self) {
@@ -487,10 +632,21 @@ impl Vault {
             .map(|p| p.name.clone())
     }
 
-    pub fn is_chat_muted(&self, chat_name: &str) -> bool {
-        self.portals
-            .iter()
-            .any(|p| p.muted && p.matches_chat(chat_name))
+    /// Matches both exact chat names and WhatsApp group notification titles like
+    /// "Sender @ Group Name" or "Group Name: Sender".
+    pub fn is_chat_muted(&self, notif_title: &str) -> bool {
+        let clean = strip_bidi(notif_title);
+        let candidates = [
+            clean.trim(),
+            clean.split('@').next_back().unwrap_or("").trim(),
+            clean.split(':').next().unwrap_or("").trim(),
+        ];
+        self.portals.iter().any(|p| {
+            p.muted
+                && candidates
+                    .iter()
+                    .any(|cand| !cand.is_empty() && p.matches_chat(cand))
+        })
     }
 
     pub fn ingest_message(
@@ -504,18 +660,25 @@ impl Vault {
         explicit_kind: &str,
         file_name: &str,
     ) -> bool {
-        let clean_chat = chat.trim();
-        let clean_text = text.trim();
-        let clean_file = file_name.trim();
-        if clean_chat.is_empty() || (clean_text.is_empty() && clean_file.is_empty()) {
+        let clean_chat_owned = strip_bidi(chat);
+        let clean_chat = clean_chat_owned.trim();
+        let clean_text_owned = strip_bidi(text);
+        let clean_text = clean_text_owned.trim();
+        let clean_file_owned = strip_bidi(file_name);
+        let clean_file = clean_file_owned.trim();
+        if clean_chat.is_empty()
+            || is_junk_chat_name(clean_chat)
+            || (clean_text.is_empty() && clean_file.is_empty())
+        {
             return false;
         }
         let kind = infer_kind(explicit_kind, clean_file, clean_text);
         let norm_date = normalize_ymd(date_ymd).unwrap_or_else(today_ymd);
-        let clean_sender = if sender.trim().is_empty() {
+        let clean_sender_owned = strip_bidi(sender);
+        let clean_sender = if clean_sender_owned.trim().is_empty() {
             clean_chat
         } else {
-            sender.trim()
+            clean_sender_owned.trim()
         };
         let id = compute_record_id(clean_chat, clean_sender, &norm_date, clean_file, clean_text);
         let rec = VaultRecord {
@@ -1032,20 +1195,71 @@ fn load_records(path: &Path) -> Vec<VaultRecord> {
         if parts.len() < 10 {
             continue;
         }
+        let chat = strip_bidi(&unesc(parts[1]));
+        if chat.trim().is_empty() || is_junk_chat_name(&chat) {
+            continue;
+        }
         out.push(VaultRecord {
             id: unesc(parts[0]),
-            chat: unesc(parts[1]),
+            chat: chat.trim().to_string(),
             is_group: parts[2].trim() == "1",
-            sender: unesc(parts[3]),
-            text: unesc(parts[4]),
+            sender: strip_bidi(&unesc(parts[3])).trim().to_string(),
+            text: strip_bidi(&unesc(parts[4])).trim().to_string(),
             date_ymd: unesc(parts[5]),
             time_hm: unesc(parts[6]),
             kind: AttachmentKind::from_str(parts[7]),
-            file_name: unesc(parts[8]),
+            file_name: strip_bidi(&unesc(parts[8])).trim().to_string(),
             local_path: unesc(parts[9]),
         });
     }
     out
+}
+
+fn load_chats(path: &Path) -> Vec<KnownChat> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 7 {
+            continue;
+        }
+        let title = strip_bidi(&unesc(parts[0])).trim().to_string();
+        if title.is_empty() || is_junk_chat_name(&title) {
+            continue;
+        }
+        out.push(KnownChat {
+            title,
+            is_group: parts[1].trim() == "1",
+            community: strip_bidi(&unesc(parts[2])).trim().to_string(),
+            preview: strip_bidi(&unesc(parts[3])).trim().to_string(),
+            time_hm: unesc(parts[4]),
+            last_ts: parts[5].trim().parse::<i64>().unwrap_or(0),
+            unread: parts[6].trim().parse::<u32>().unwrap_or(0),
+        });
+    }
+    out
+}
+
+fn is_junk_chat_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low.starts_with("klik di sini untuk")
+        || low.starts_with("click here for")
+        || low == "diarsipkan"
+        || low == "archived"
+        || low == "whatsapp"
+}
+
+fn strip_bidi(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            )
+        })
+        .collect()
 }
 
 fn parse_pipe_list(s: &str) -> Vec<String> {
@@ -1262,6 +1476,17 @@ mod tests {
         assert!(reopened.portals[0].muted);
         assert!(reopened.portals[0].is_pinned("Tim Bekasi"));
         assert!(reopened.is_chat_muted("Grup Koordinator Barat"));
+        assert!(reopened.is_chat_muted("Devira @ Tim Bekasi"));
+        assert!(!reopened.ingest_message(
+            "klik di sini untuk melihat info grup",
+            true,
+            "A",
+            "B",
+            "2026-12-08",
+            "10:00",
+            "",
+            ""
+        ));
         assert_eq!(reopened.records.len(), 1);
         assert_eq!(reopened.records[0].file_name, "PJP_Desember.xlsx");
 

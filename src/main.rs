@@ -36,7 +36,7 @@ use tray_icon::{
     TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-use vault::{Vault, js_escape};
+use vault::{KnownChat, Vault, js_escape};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     ICoreWebView2_8, ICoreWebView2_19,
@@ -106,6 +106,7 @@ enum AppEvent {
     TogglePortalPin(String, String),
     TogglePortalMute(String),
     VaultIngest(String),
+    VaultChats(String),
     VaultSearch(String),
     PanicBossKey,
     ToggleAutostart,
@@ -211,6 +212,9 @@ fn parse_ipc_command(body: &str) -> Option<AppEvent> {
     }
     if let Some(payload) = body.strip_prefix("vault_ingest:") {
         return Some(AppEvent::VaultIngest(payload.to_string()));
+    }
+    if let Some(payload) = body.strip_prefix("vault_chats:") {
+        return Some(AppEvent::VaultChats(payload.to_string()));
     }
     if let Some(payload) = body.strip_prefix("vault_search:") {
         return Some(AppEvent::VaultSearch(payload.to_string()));
@@ -335,7 +339,7 @@ fn sync_page_state(
     let dl_root = downloads::effective_download_root(settings);
     let (v_msgs, v_files) = vault.stats();
     let js = format!(
-        "window.__wadSync && window.__wadSync({{privacy:{},focus:{},aot:{},captureShield:{},mini:{},locked:{},appLock:{},zoom:{},taskbarFlash:{},downloadDir:\"{}\",downloadAsk:{},downloadOrganize:{},snippets:{},portals:{},vaultAccount:\"{}\",vaultMessages:{},vaultFiles:{}}});",
+        "window.__wadSync && window.__wadSync({{privacy:{},focus:{},aot:{},captureShield:{},mini:{},locked:{},appLock:{},zoom:{},taskbarFlash:{},downloadDir:\"{}\",downloadAsk:{},downloadOrganize:{},snippets:{},portals:{},vaultChats:{},vaultAccount:\"{}\",vaultMessages:{},vaultFiles:{}}});",
         settings.privacy || locked,
         settings.focus || locked,
         settings.always_on_top,
@@ -350,6 +354,7 @@ fn sync_page_state(
         settings.download_organize_by_portal,
         snippets.to_js_array(),
         vault.portals_to_js(),
+        vault.chats_to_js(),
         js_escape(vault.account_label()),
         v_msgs,
         v_files,
@@ -894,7 +899,7 @@ fn main() -> wry::Result<()> {
     let mut active_chat = String::new();
     let mut active_chat_is_group = false;
     let mut last_toast_at = Instant::now() - Duration::from_secs(10);
-    let mut last_vault_flush = Instant::now();
+    let mut last_vault_flush = Instant::now() - Duration::from_secs(10);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -910,6 +915,7 @@ fn main() -> wry::Result<()> {
                     }
                     settings.save(&settings_path);
                     vault.flush_records();
+                    vault.flush_chats();
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
                     hide_to_tray(&window, &webview, &settings, locked, in_call);
                     refresh_tray = true;
@@ -926,6 +932,7 @@ fn main() -> wry::Result<()> {
                 WindowEvent::Destroyed => {
                     settings.save(&settings_path);
                     vault.flush_records();
+                    vault.flush_chats();
                 }
                 _ => {}
             },
@@ -1310,7 +1317,7 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 AppEvent::VaultIngest(payload) => {
-                    let mut changed = false;
+                    let mut added_count = 0usize;
                     for line in payload.lines() {
                         let parts: Vec<&str> = line.split('\t').collect();
                         if parts.len() < 8 {
@@ -1327,12 +1334,47 @@ fn main() -> wry::Result<()> {
                         if vault.ingest_message(
                             chat, is_group, sender, text, date_ymd, time_hm, kind, file_name,
                         ) {
+                            added_count += 1;
+                        }
+                    }
+                    if added_count > 0 {
+                        let (msgs, files) = vault.stats();
+                        let acc = js_escape(vault.account_label());
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__wadVaultStats && window.__wadVaultStats(\"{acc}\",{msgs},{files});"
+                        ));
+                        if added_count >= 10 || last_vault_flush.elapsed() >= Duration::from_secs(3) {
+                            vault.flush_records();
+                            last_vault_flush = Instant::now();
+                        }
+                    }
+                }
+                AppEvent::VaultChats(payload) => {
+                    let mut changed = false;
+                    for line in payload.lines() {
+                        let parts: Vec<&str> = line.split('\t').collect();
+                        if parts.len() < 7 {
+                            continue;
+                        }
+                        let chat = KnownChat {
+                            title: parts[0].to_string(),
+                            is_group: parts[1] == "1",
+                            community: parts[2].to_string(),
+                            preview: parts[3].to_string(),
+                            time_hm: parts[4].to_string(),
+                            last_ts: parts[5].parse::<i64>().unwrap_or(0),
+                            unread: parts[6].parse::<u32>().unwrap_or(0),
+                        };
+                        if vault.upsert_chat(chat) {
                             changed = true;
                         }
                     }
-                    if changed && last_vault_flush.elapsed() >= Duration::from_secs(12) {
-                        vault.flush_records();
-                        last_vault_flush = Instant::now();
+                    if changed {
+                        vault.flush_chats();
+                        let chats_js = vault.chats_to_js();
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__wadChatsSync && window.__wadChatsSync({chats_js});"
+                        ));
                     }
                 }
                 AppEvent::VaultSearch(payload) => {
@@ -1679,6 +1721,7 @@ fn main() -> wry::Result<()> {
                     remember_geometry(&window, &mut settings, mini_mode);
                     settings.save(&settings_path);
                     vault.flush_records();
+                    vault.flush_chats();
                     *control_flow = ControlFlow::Exit;
                 }
             },
