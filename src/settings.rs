@@ -17,6 +17,10 @@ pub struct Settings {
     pub capture_shield: bool,
     pub app_lock: bool,
     pub zoom_percent: u16,
+    pub download_dir: Option<String>,
+    pub download_ask_each_time: bool,
+    pub download_organize_by_portal: bool,
+    pub taskbar_flash: bool,
     pub window: Option<WindowGeometry>,
 }
 
@@ -34,6 +38,10 @@ impl Default for Settings {
             capture_shield: false,
             app_lock: false,
             zoom_percent: DEFAULT_ZOOM_PERCENT,
+            download_dir: None,
+            download_ask_each_time: false,
+            download_organize_by_portal: true,
+            taskbar_flash: false,
             window: None,
         }
     }
@@ -83,6 +91,16 @@ impl Settings {
                         settings.set_zoom_percent(z);
                     }
                 }
+                "download_dir" => {
+                    settings.download_dir = if value.is_empty() {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    };
+                }
+                "download_ask_each_time" => settings.download_ask_each_time = value == "1",
+                "download_organize_by_portal" => settings.download_organize_by_portal = value == "1",
+                "taskbar_flash" => settings.taskbar_flash = value == "1",
                 "window.x" => x = value.parse::<i32>().ok(),
                 "window.y" => y = value.parse::<i32>().ok(),
                 "window.width" => w = value.parse::<u32>().ok(),
@@ -109,14 +127,23 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let flag = |b: bool| if b { "1" } else { "0" };
+        let clean_dir = self
+            .download_dir
+            .as_deref()
+            .unwrap_or("")
+            .replace(['\r', '\n'], "");
         let mut out = format!(
-            "privacy={}\nfocus={}\nalways_on_top={}\ncapture_shield={}\napp_lock={}\nzoom_percent={}\n",
+            "privacy={}\nfocus={}\nalways_on_top={}\ncapture_shield={}\napp_lock={}\nzoom_percent={}\ndownload_dir={}\ndownload_ask_each_time={}\ndownload_organize_by_portal={}\ntaskbar_flash={}\n",
             flag(self.privacy),
             flag(self.focus),
             flag(self.always_on_top),
             flag(self.capture_shield),
             flag(self.app_lock),
-            self.zoom_percent
+            self.zoom_percent,
+            clean_dir,
+            flag(self.download_ask_each_time),
+            flag(self.download_organize_by_portal),
+            flag(self.taskbar_flash),
         );
         if let Some(g) = self.window {
             out.push_str(&format!(
@@ -145,6 +172,10 @@ mod tests {
             capture_shield: true,
             app_lock: true,
             zoom_percent: 115,
+            download_dir: Some("D:\\Arsip\\WhatsApp".into()),
+            download_ask_each_time: true,
+            download_organize_by_portal: false,
+            taskbar_flash: true,
             window: Some(WindowGeometry {
                 x: -8,
                 y: 40,
@@ -164,6 +195,8 @@ mod tests {
         assert!(parsed.privacy);
         assert_eq!(parsed.zoom_percent, MAX_ZOOM_PERCENT);
         assert_eq!(parsed.window, None);
+        assert!(!parsed.taskbar_flash);
+        assert!(parsed.download_organize_by_portal);
     }
 
     #[test]
