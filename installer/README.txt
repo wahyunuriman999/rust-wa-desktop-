@@ -1,4 +1,4 @@
-WhatsApp Desktop (Rust + Native WebView2) - v0.2.0 (Windows x64)
+WhatsApp Desktop (Rust + Native WebView2) - v0.3.0 (Windows x64)
 ====================================================================
 
 CARA INSTALL
@@ -6,20 +6,22 @@ CARA INSTALL
 2. Klik dua kali "Install.bat".
 3. Shortcut "WhatsApp Desktop" dibuat di Desktop dan Start Menu.
 4. Aplikasi otomatis terbuka di system tray setiap Windows menyala.
-   (Matikan lewat klik kanan ikon tray > "Buka otomatis saat Windows menyala")
+   (Matikan kapan saja lewat klik kanan ikon tray > "Buka otomatis saat Windows menyala")
 
-SHORTCUT KEYBOARD (berlaku di mana saja)
-- Ctrl+Alt+W : tampilkan / sembunyikan WhatsApp
-- Ctrl+Alt+P : nyalakan / matikan Privacy Shield (blur chat)
+SHORTCUT KEYBOARD
+- Ctrl+K     (di dalam WA) : buka Command Palette (Chat Tanpa Simpan Nomor, Template Balasan, Toggle Fitur)
+- Ctrl++ / - / 0           : atur & simpan Zoom tampilan (70% - 150%)
+- Ctrl+Alt+W (global)      : tampilkan / sembunyikan WhatsApp dari mana saja
+- Ctrl+Alt+P (global)      : nyalakan / matikan Privacy Shield (blur chat & notifikasi)
+- Ctrl+Alt+T (global)      : Always on Top (pin jendela di atas aplikasi lain)
+- Ctrl+Alt+X (global)      : Boss Panic Hide (sembunyikan + aktifkan semua proteksi sekaligus)
 
-MENU TRAY (klik kanan ikon hijau di pojok kanan bawah)
-- Privacy Shield : chat list dan isi chat diblur, terlihat saat kursor diarahkan.
-                   Isi pesan di notifikasi juga disembunyikan.
-- Mode Fokus     : notifikasi pop-up dan suara WhatsApp dimatikan sementara.
-- Buka otomatis saat Windows menyala
-
-MODE PORTABLE
-- Klik dua kali "wa-desktop-rust.exe" (WebView2Loader.dll harus di folder yang sama).
+FITUR UNGGULAN v0.3.0
+- Anti-Screenshot / Share Screen Shield: menyembunyikan jendela WhatsApp dari Zoom, Meet, Discord, OBS, dan Snipping Tool.
+- Chat Tanpa Simpan Nomor: tekan Ctrl+K, ketik nomor HP (mis. 0812...), tekan Enter.
+- Template Balasan Cepat: simpan & masukkan teks balasan ke kotak chat lewat Ctrl+K (tidak auto-send, 100% aman).
+- Mini Floating Mode: jendela ramping di pojok layar + Always on Top.
+- Dark Titlebar Windows & Smart Low-Memory Tray.
 
 UNINSTALL
 - Jalankan "Uninstall.bat" dari %LOCALAPPDATA%\Programs\WaDesktopRust

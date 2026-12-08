@@ -1,18 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod icon;
+mod phone;
 mod platform;
 mod security;
 mod settings;
+mod snippets;
 mod unread;
 
 use platform::{APP_TITLE, AUTOSTART_ARG, Hotkey};
 use security::{NavigationDecision, classify_url};
-use settings::{Settings, WindowGeometry};
+use settings::{DEFAULT_ZOOM_PERCENT, Settings, WindowGeometry};
+use snippets::SnippetStore;
 use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
+    platform::windows::WindowExtWindows,
     window::{Icon as WindowIcon, UserAttentionType, Window, WindowBuilder},
 };
 use tray_icon::{
@@ -44,16 +48,55 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
      --enable-gpu-rasterization \
      --enable-zero-copy";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum AppEvent {
     ShowWindow,
     ToggleWindow,
+    OpenPalette,
     TogglePrivacy,
     ToggleFocus,
+    ToggleAlwaysOnTop,
+    ToggleCaptureShield,
+    ToggleMiniMode,
+    PanicBossKey,
     ToggleAutostart,
+    ZoomDelta(i16),
+    ZoomReset,
+    OpenPhone(String),
+    AddSnippet(String, String),
+    DeleteSnippet(usize),
     Reload,
     Quit,
     TitleChanged(String),
     PageLoaded,
+}
+
+fn parse_ipc_command(body: &str) -> Option<AppEvent> {
+    if let Some(phone_raw) = body.strip_prefix("open_phone:") {
+        return Some(AppEvent::OpenPhone(phone_raw.to_string()));
+    }
+    if let Some(rest) = body.strip_prefix("add_snippet:") {
+        let (title, raw_body) = rest.split_once('\t')?;
+        let unescaped_body = raw_body.replace("\\n", "\n");
+        return Some(AppEvent::AddSnippet(title.to_string(), unescaped_body));
+    }
+    if let Some(idx_str) = body.strip_prefix("delete_snippet:") {
+        let idx = idx_str.parse::<usize>().ok()?;
+        return Some(AppEvent::DeleteSnippet(idx));
+    }
+    match body {
+        "toggle_privacy" => Some(AppEvent::TogglePrivacy),
+        "toggle_focus" => Some(AppEvent::ToggleFocus),
+        "toggle_aot" => Some(AppEvent::ToggleAlwaysOnTop),
+        "toggle_capture_shield" => Some(AppEvent::ToggleCaptureShield),
+        "toggle_mini" => Some(AppEvent::ToggleMiniMode),
+        "panic_boss" => Some(AppEvent::PanicBossKey),
+        "zoom_in" => Some(AppEvent::ZoomDelta(10)),
+        "zoom_out" => Some(AppEvent::ZoomDelta(-10)),
+        "zoom_reset" => Some(AppEvent::ZoomReset),
+        "reload" => Some(AppEvent::Reload),
+        _ => None,
+    }
 }
 
 fn handle_url_navigation(url: &str) -> bool {
@@ -83,7 +126,6 @@ fn permission_policy(kind: PermissionKind) -> PermissionResponse {
 }
 
 /// Lowers WebView2's memory target while hidden in the tray and mutes audio in focus mode.
-/// Older WebView2 runtimes lack these interfaces; the casts then fail and we carry on.
 fn apply_runtime_profile(webview: &WebView, active: bool, muted: bool) {
     unsafe {
         let Ok(core) = webview.controller().CoreWebView2() else {
@@ -103,17 +145,36 @@ fn apply_runtime_profile(webview: &WebView, active: bool, muted: bool) {
     }
 }
 
-fn sync_page_state(webview: &WebView, settings: &Settings) {
-    let _ = webview.evaluate_script(&format!(
-        "window.__wadSet && window.__wadSet({}, {});",
-        settings.privacy, settings.focus
-    ));
+fn sync_page_state(webview: &WebView, settings: &Settings, snippets: &SnippetStore, mini: bool) {
+    let js = format!(
+        "window.__wadSync && window.__wadSync({{privacy:{},focus:{},aot:{},captureShield:{},mini:{},zoom:{},snippets:{}}});",
+        settings.privacy,
+        settings.focus,
+        settings.always_on_top,
+        settings.capture_shield,
+        mini,
+        settings.zoom_percent,
+        snippets.to_js_array()
+    );
+    let _ = webview.evaluate_script(&js);
+    let _ = webview.zoom(settings.zoom_factor());
+}
+
+fn show_toast(webview: &WebView, message: &str) {
+    let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
+    let _ = webview.evaluate_script(&format!("window.__wadToast && window.__wadToast(\"{escaped}\");"));
 }
 
 fn tray_tooltip(unread: u32, settings: &Settings) -> String {
     let mut tooltip = String::from(APP_TITLE);
-    if unread > 0 {
+    if unread > 0 && !settings.privacy {
         tooltip.push_str(&format!(" - {unread} chat belum dibaca"));
+    }
+    if settings.capture_shield {
+        tooltip.push_str(" - Anti-Screenshot");
+    }
+    if settings.always_on_top {
+        tooltip.push_str(" - Always on Top");
     }
     if settings.focus {
         tooltip.push_str(" - Mode Fokus");
@@ -124,13 +185,19 @@ fn tray_tooltip(unread: u32, settings: &Settings) -> String {
     tooltip
 }
 
+fn update_window_title(window: &Window, unread: u32, settings: &Settings) {
+    if unread > 0 && !settings.privacy {
+        window.set_title(&format!("({unread}) {APP_TITLE}"));
+    } else {
+        window.set_title(APP_TITLE);
+    }
+}
+
 fn make_tray_icon(rgba: &[u8]) -> Option<TrayIcon> {
     TrayIcon::from_rgba(rgba.to_vec(), icon::ICON_SIZE, icon::ICON_SIZE).ok()
 }
 
 fn is_on_screen(event_loop: &EventLoop<AppEvent>, geometry: &WindowGeometry) -> bool {
-    // Probe a point inside the title bar; restoring onto a monitor that was unplugged
-    // would otherwise open the window somewhere unreachable.
     let probe_x = geometry.x + 120;
     let probe_y = geometry.y + 20;
     event_loop.available_monitors().any(|monitor| {
@@ -143,8 +210,8 @@ fn is_on_screen(event_loop: &EventLoop<AppEvent>, geometry: &WindowGeometry) -> 
     })
 }
 
-fn remember_geometry(window: &Window, settings: &mut Settings) {
-    if window.is_minimized() || !window.is_visible() {
+fn remember_geometry(window: &Window, settings: &mut Settings, mini_mode: bool) {
+    if mini_mode || window.is_minimized() || !window.is_visible() {
         return;
     }
     if window.is_maximized() {
@@ -164,6 +231,32 @@ fn remember_geometry(window: &Window, settings: &mut Settings) {
         height: size.height,
         maximized: false,
     });
+}
+
+fn apply_mini_geometry(window: &Window) {
+    window.set_maximized(false);
+    let scale = window.scale_factor();
+    let mini_w = (430.0 * scale) as u32;
+    let mini_h = (690.0 * scale) as u32;
+    window.set_inner_size(PhysicalSize::new(mini_w, mini_h));
+
+    if let Some(monitor) = window.current_monitor() {
+        let pos = monitor.position();
+        let size = monitor.size();
+        let margin = (24.0 * scale) as i32;
+        let x = pos.x + (size.width as i32) - (mini_w as i32) - margin;
+        let y = pos.y + (size.height as i32) - (mini_h as i32) - (72.0 * scale) as i32;
+        window.set_outer_position(PhysicalPosition::new(x.max(pos.x), y.max(pos.y)));
+    }
+}
+
+fn restore_geometry(window: &Window, geometry: WindowGeometry) {
+    window.set_maximized(false);
+    window.set_inner_size(PhysicalSize::new(geometry.width, geometry.height));
+    window.set_outer_position(PhysicalPosition::new(geometry.x, geometry.y));
+    if geometry.maximized {
+        window.set_maximized(true);
+    }
 }
 
 fn show_window(window: &Window, webview: &WebView, settings: &Settings) {
@@ -190,8 +283,11 @@ fn main() -> wry::Result<()> {
     let data_dir = platform::app_data_dir();
     let profile_dir = data_dir.join("profile");
     let settings_path = data_dir.join("settings.conf");
+    let snippets_path = data_dir.join("snippets.conf");
     let _ = std::fs::create_dir_all(&profile_dir);
+
     let mut settings = Settings::load(&settings_path);
+    let mut snippet_store = SnippetStore::load(&snippets_path);
     let mut web_context = WebContext::new(Some(profile_dir));
 
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
@@ -203,8 +299,9 @@ fn main() -> wry::Result<()> {
     let mut window_builder = WindowBuilder::new()
         .with_title(APP_TITLE)
         .with_inner_size(LogicalSize::new(1120.0, 760.0))
-        .with_min_inner_size(LogicalSize::new(420.0, 520.0))
+        .with_min_inner_size(LogicalSize::new(400.0, 500.0))
         .with_visible(!start_hidden)
+        .with_always_on_top(settings.always_on_top)
         .with_window_icon(
             WindowIcon::from_rgba(icon_plain.clone(), icon::ICON_SIZE, icon::ICON_SIZE).ok(),
         );
@@ -221,12 +318,22 @@ fn main() -> wry::Result<()> {
         }
     }
     let window = window_builder.build(&event_loop).expect("create window");
+    let hwnd = window.hwnd();
+    platform::set_dark_titlebar(hwnd, true);
+    platform::set_capture_shield(hwnd, settings.capture_shield);
 
     let show_item = MenuItem::new("Buka WhatsApp   (Ctrl+Alt+W)", true, None);
+    let palette_item = MenuItem::new("Command Palette & Chat Cepat   (Ctrl+K)", true, None);
     let privacy_item = CheckMenuItem::new(
         "Privacy Shield: blur chat   (Ctrl+Alt+P)",
         true,
         settings.privacy,
+        None,
+    );
+    let capture_item = CheckMenuItem::new(
+        "Anti-Screenshot / Share Screen Shield",
+        true,
+        settings.capture_shield,
         None,
     );
     let focus_item = CheckMenuItem::new(
@@ -235,6 +342,14 @@ fn main() -> wry::Result<()> {
         settings.focus,
         None,
     );
+    let aot_item = CheckMenuItem::new(
+        "Always on Top   (Ctrl+Alt+T)",
+        true,
+        settings.always_on_top,
+        None,
+    );
+    let mini_item = CheckMenuItem::new("Mini Floating Mode", true, false, None);
+    let panic_item = MenuItem::new("Boss Panic Hide   (Ctrl+Alt+X)", true, None);
     let mut autostart = platform::autostart_enabled();
     let autostart_item = CheckMenuItem::new(
         "Buka otomatis saat Windows menyala",
@@ -247,11 +362,16 @@ fn main() -> wry::Result<()> {
 
     let tray_menu = Menu::new();
     let _ = tray_menu.append(&show_item);
+    let _ = tray_menu.append(&palette_item);
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
     let _ = tray_menu.append(&privacy_item);
+    let _ = tray_menu.append(&capture_item);
     let _ = tray_menu.append(&focus_item);
-    let _ = tray_menu.append(&autostart_item);
+    let _ = tray_menu.append(&aot_item);
+    let _ = tray_menu.append(&mini_item);
+    let _ = tray_menu.append(&panic_item);
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
+    let _ = tray_menu.append(&autostart_item);
     let _ = tray_menu.append(&reload_item);
     let _ = tray_menu.append(&quit_item);
 
@@ -262,24 +382,39 @@ fn main() -> wry::Result<()> {
         .build()
         .expect("build tray icon");
 
-    let menu_ids = (
+    let ids = (
         show_item.id().clone(),
+        palette_item.id().clone(),
         privacy_item.id().clone(),
+        capture_item.id().clone(),
         focus_item.id().clone(),
+        aot_item.id().clone(),
+        mini_item.id().clone(),
+        panic_item.id().clone(),
         autostart_item.id().clone(),
         reload_item.id().clone(),
         quit_item.id().clone(),
     );
     let menu_proxy = proxy.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        let (show, privacy, focus, autostart, reload, quit) = &menu_ids;
+        let (show, palette, privacy, capture, focus, aot, mini, panic, auto, reload, quit) = &ids;
         let app_event = if event.id == *show {
             AppEvent::ShowWindow
+        } else if event.id == *palette {
+            AppEvent::OpenPalette
         } else if event.id == *privacy {
             AppEvent::TogglePrivacy
+        } else if event.id == *capture {
+            AppEvent::ToggleCaptureShield
         } else if event.id == *focus {
             AppEvent::ToggleFocus
-        } else if event.id == *autostart {
+        } else if event.id == *aot {
+            AppEvent::ToggleAlwaysOnTop
+        } else if event.id == *mini {
+            AppEvent::ToggleMiniMode
+        } else if event.id == *panic {
+            AppEvent::PanicBossKey
+        } else if event.id == *auto {
             AppEvent::ToggleAutostart
         } else if event.id == *reload {
             AppEvent::Reload
@@ -308,6 +443,8 @@ fn main() -> wry::Result<()> {
         let _ = hotkey_proxy.send_event(match hotkey {
             Hotkey::ToggleWindow => AppEvent::ToggleWindow,
             Hotkey::TogglePrivacy => AppEvent::TogglePrivacy,
+            Hotkey::ToggleAlwaysOnTop => AppEvent::ToggleAlwaysOnTop,
+            Hotkey::PanicBossKey => AppEvent::PanicBossKey,
         });
     });
 
@@ -316,6 +453,7 @@ fn main() -> wry::Result<()> {
         let _ = instance_proxy.send_event(AppEvent::ShowWindow);
     });
 
+    let ipc_proxy = proxy.clone();
     let title_proxy = proxy.clone();
     let load_proxy = proxy;
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
@@ -331,6 +469,11 @@ fn main() -> wry::Result<()> {
         .with_background_throttling(BackgroundThrottlingPolicy::Throttle)
         .with_devtools(cfg!(debug_assertions))
         .with_permission_handler(permission_policy)
+        .with_ipc_handler(move |req| {
+            if let Some(ev) = parse_ipc_command(req.body()) {
+                let _ = ipc_proxy.send_event(ev);
+            }
+        })
         .with_navigation_handler(|url| handle_url_navigation(&url))
         .with_new_window_req_handler(|url, _features| {
             let _ = handle_url_navigation(&url);
@@ -356,6 +499,9 @@ fn main() -> wry::Result<()> {
     let mut unread: u32 = 0;
     let mut badge_shown = false;
     let mut window_focused = !start_hidden;
+    let mut mini_mode = false;
+    let mut pre_mini_geometry: Option<WindowGeometry> = None;
+    let mut pre_mini_aot = settings.always_on_top;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -365,8 +511,7 @@ fn main() -> wry::Result<()> {
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
-                    // Hide to tray instead of exiting so reopening is instant.
-                    remember_geometry(&window, &mut settings);
+                    remember_geometry(&window, &mut settings, mini_mode);
                     settings.save(&settings_path);
                     hide_to_tray(&window, &webview, &settings);
                 }
@@ -377,7 +522,7 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                    remember_geometry(&window, &mut settings);
+                    remember_geometry(&window, &mut settings, mini_mode);
                 }
                 _ => {}
             },
@@ -398,19 +543,113 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                AppEvent::OpenPalette => {
+                    show_window(&window, &webview, &settings);
+                    let _ = webview.evaluate_script("window.__wadOpenPalette && window.__wadOpenPalette();");
+                }
                 AppEvent::TogglePrivacy => {
                     settings.privacy = !settings.privacy;
                     privacy_item.set_checked(settings.privacy);
-                    sync_page_state(&webview, &settings);
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    update_window_title(&window, unread, &settings);
                     settings.save(&settings_path);
+                    show_toast(
+                        &webview,
+                        if settings.privacy {
+                            "Privacy Shield AKTIF"
+                        } else {
+                            "Privacy Shield nonaktif"
+                        },
+                    );
+                    refresh_tray = true;
+                }
+                AppEvent::ToggleCaptureShield => {
+                    settings.capture_shield = !settings.capture_shield;
+                    platform::set_capture_shield(hwnd, settings.capture_shield);
+                    capture_item.set_checked(settings.capture_shield);
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    settings.save(&settings_path);
+                    show_toast(
+                        &webview,
+                        if settings.capture_shield {
+                            "Anti-Screenshot AKTIF (tersembunyi dari share screen)"
+                        } else {
+                            "Anti-Screenshot nonaktif"
+                        },
+                    );
                     refresh_tray = true;
                 }
                 AppEvent::ToggleFocus => {
                     settings.focus = !settings.focus;
                     focus_item.set_checked(settings.focus);
-                    sync_page_state(&webview, &settings);
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
                     apply_runtime_profile(&webview, window.is_visible(), settings.focus);
                     settings.save(&settings_path);
+                    show_toast(
+                        &webview,
+                        if settings.focus {
+                            "Mode Fokus AKTIF (suara & pop-up disenyapkan)"
+                        } else {
+                            "Mode Fokus nonaktif"
+                        },
+                    );
+                    refresh_tray = true;
+                }
+                AppEvent::ToggleAlwaysOnTop => {
+                    settings.always_on_top = !settings.always_on_top;
+                    window.set_always_on_top(settings.always_on_top);
+                    aot_item.set_checked(settings.always_on_top);
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    settings.save(&settings_path);
+                    show_toast(
+                        &webview,
+                        if settings.always_on_top {
+                            "Always on Top AKTIF"
+                        } else {
+                            "Always on Top nonaktif"
+                        },
+                    );
+                    refresh_tray = true;
+                }
+                AppEvent::ToggleMiniMode => {
+                    if !mini_mode {
+                        remember_geometry(&window, &mut settings, false);
+                        pre_mini_geometry = settings.window;
+                        pre_mini_aot = settings.always_on_top;
+                        mini_mode = true;
+                        settings.always_on_top = true;
+                        window.set_always_on_top(true);
+                        aot_item.set_checked(true);
+                        mini_item.set_checked(true);
+                        show_window(&window, &webview, &settings);
+                        apply_mini_geometry(&window);
+                        show_toast(&webview, "Mini Floating Mode AKTIF");
+                    } else {
+                        mini_mode = false;
+                        settings.always_on_top = pre_mini_aot;
+                        window.set_always_on_top(pre_mini_aot);
+                        aot_item.set_checked(pre_mini_aot);
+                        mini_item.set_checked(false);
+                        if let Some(geom) = pre_mini_geometry {
+                            restore_geometry(&window, geom);
+                        }
+                        show_toast(&webview, "Kembali ke ukuran normal");
+                    }
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    refresh_tray = true;
+                }
+                AppEvent::PanicBossKey => {
+                    settings.privacy = true;
+                    settings.focus = true;
+                    settings.capture_shield = true;
+                    privacy_item.set_checked(true);
+                    focus_item.set_checked(true);
+                    capture_item.set_checked(true);
+                    platform::set_capture_shield(hwnd, true);
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    update_window_title(&window, unread, &settings);
+                    settings.save(&settings_path);
+                    hide_to_tray(&window, &webview, &settings);
                     refresh_tray = true;
                 }
                 AppEvent::ToggleAutostart => {
@@ -420,10 +659,45 @@ fn main() -> wry::Result<()> {
                     }
                     autostart_item.set_checked(autostart);
                 }
+                AppEvent::ZoomDelta(delta) => {
+                    let next = (i32::from(settings.zoom_percent) + i32::from(delta)).max(0) as u16;
+                    settings.set_zoom_percent(next);
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    settings.save(&settings_path);
+                    show_toast(&webview, &format!("Zoom {}%", settings.zoom_percent));
+                }
+                AppEvent::ZoomReset => {
+                    settings.set_zoom_percent(DEFAULT_ZOOM_PERCENT);
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    settings.save(&settings_path);
+                    show_toast(&webview, "Zoom 100%");
+                }
+                AppEvent::OpenPhone(raw) => {
+                    if let Some(url) = phone::direct_chat_url(&raw) {
+                        let _ = webview.load_url(&url);
+                        show_toast(&webview, "Membuka obrolan langsung...");
+                    } else {
+                        show_toast(&webview, "Format nomor HP tidak valid");
+                    }
+                }
+                AppEvent::AddSnippet(title, body) => {
+                    if snippet_store.add(title, body) {
+                        snippet_store.save(&snippets_path);
+                        sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    }
+                }
+                AppEvent::DeleteSnippet(idx) => {
+                    if snippet_store.remove(idx) {
+                        snippet_store.save(&snippets_path);
+                        sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                    }
+                }
                 AppEvent::Reload => {
                     let _ = webview.reload();
                 }
-                AppEvent::PageLoaded => sync_page_state(&webview, &settings),
+                AppEvent::PageLoaded => {
+                    sync_page_state(&webview, &settings, &snippet_store, mini_mode);
+                }
                 AppEvent::TitleChanged(title) => {
                     let count = unread::parse_unread_count(&title);
                     if count > unread && !window_focused && !settings.focus {
@@ -431,11 +705,12 @@ fn main() -> wry::Result<()> {
                     }
                     if count != unread {
                         unread = count;
+                        update_window_title(&window, unread, &settings);
                         refresh_tray = true;
                     }
                 }
                 AppEvent::Quit => {
-                    remember_geometry(&window, &mut settings);
+                    remember_geometry(&window, &mut settings, mini_mode);
                     settings.save(&settings_path);
                     *control_flow = ControlFlow::Exit;
                 }
@@ -453,4 +728,29 @@ fn main() -> wry::Result<()> {
             let _ = tray.set_tooltip(Some(tray_tooltip(unread, &settings)));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_allowlisted_ipc_commands_only() {
+        assert_eq!(parse_ipc_command("toggle_privacy"), Some(AppEvent::TogglePrivacy));
+        assert_eq!(
+            parse_ipc_command("toggle_capture_shield"),
+            Some(AppEvent::ToggleCaptureShield)
+        );
+        assert_eq!(
+            parse_ipc_command("open_phone:08123456789"),
+            Some(AppEvent::OpenPhone("08123456789".into()))
+        );
+        assert_eq!(
+            parse_ipc_command("add_snippet:Halo\tBaris 1\\nBaris 2"),
+            Some(AppEvent::AddSnippet("Halo".into(), "Baris 1\nBaris 2".into()))
+        );
+        assert_eq!(parse_ipc_command("delete_snippet:2"), Some(AppEvent::DeleteSnippet(2)));
+        assert_eq!(parse_ipc_command("exec:cmd.exe"), None);
+        assert_eq!(parse_ipc_command("delete_snippet:abc"), None);
+    }
 }

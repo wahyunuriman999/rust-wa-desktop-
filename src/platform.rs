@@ -1,11 +1,13 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use url::Url;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE,
+    HWND,
 };
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey,
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -17,7 +19,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, SW_SHOWNORMAL, WM_HOTKEY};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, MSG, SW_SHOWNORMAL, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WM_HOTKEY,
+};
 
 pub const APP_TITLE: &str = "WhatsApp Desktop";
 /// Passed by the Windows "Run" entry so a boot-time launch goes straight to the tray.
@@ -30,11 +35,15 @@ const RUN_VALUE: &str = "WaDesktopRust";
 
 const HOTKEY_TOGGLE_WINDOW: i32 = 1;
 const HOTKEY_TOGGLE_PRIVACY: i32 = 2;
+const HOTKEY_TOGGLE_AOT: i32 = 3;
+const HOTKEY_PANIC_BOSS: i32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hotkey {
     ToggleWindow,
     TogglePrivacy,
+    ToggleAlwaysOnTop,
+    PanicBossKey,
 }
 
 pub struct SingleInstanceGuard {
@@ -60,7 +69,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 
 /// Returns `None` when another instance already owns the mutex. In that case the running
 /// instance is asked to show itself through a named event, which also works while it sits
-/// hidden in the tray (a title-based FindWindow lookup would not).
+/// hidden in the tray.
 pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     let name = to_wide(MUTEX_NAME);
     let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
@@ -107,6 +116,8 @@ pub fn spawn_hotkey_listener(on_hotkey: impl Fn(Hotkey) + Send + 'static) {
         let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         RegisterHotKey(std::ptr::null_mut(), HOTKEY_TOGGLE_WINDOW, mods, u32::from(b'W'));
         RegisterHotKey(std::ptr::null_mut(), HOTKEY_TOGGLE_PRIVACY, mods, u32::from(b'P'));
+        RegisterHotKey(std::ptr::null_mut(), HOTKEY_TOGGLE_AOT, mods, u32::from(b'T'));
+        RegisterHotKey(std::ptr::null_mut(), HOTKEY_PANIC_BOSS, mods, u32::from(b'X'));
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -116,10 +127,38 @@ pub fn spawn_hotkey_listener(on_hotkey: impl Fn(Hotkey) + Send + 'static) {
             match msg.wParam as i32 {
                 HOTKEY_TOGGLE_WINDOW => on_hotkey(Hotkey::ToggleWindow),
                 HOTKEY_TOGGLE_PRIVACY => on_hotkey(Hotkey::TogglePrivacy),
+                HOTKEY_TOGGLE_AOT => on_hotkey(Hotkey::ToggleAlwaysOnTop),
+                HOTKEY_PANIC_BOSS => on_hotkey(Hotkey::PanicBossKey),
                 _ => {}
             }
         }
     });
+}
+
+/// Excludes the window from screen capture (Zoom, Meet, Discord, OBS, Snipping Tool)
+/// while keeping it visible on the physical monitor.
+pub fn set_capture_shield(hwnd: isize, enabled: bool) {
+    let affinity = if enabled {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd as HWND, affinity);
+    }
+}
+
+/// Enables the native Windows 10/11 dark titlebar so the window frame matches dark UI.
+pub fn set_dark_titlebar(hwnd: isize, enabled: bool) {
+    let value: i32 = i32::from(enabled);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd as HWND,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&raw const value).cast::<c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
 }
 
 fn open_run_key(access: u32) -> Option<HKEY> {
@@ -208,7 +247,7 @@ pub fn open_external_url(raw: &str) {
     }
 }
 
-/// `%LOCALAPPDATA%\WaDesktopRust`, holding the WebView2 profile and settings file.
+/// `%LOCALAPPDATA%\WaDesktopRust`, holding the WebView2 profile, settings, and snippets.
 pub fn app_data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)

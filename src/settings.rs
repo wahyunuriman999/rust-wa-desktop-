@@ -9,14 +9,33 @@ pub struct WindowGeometry {
     pub maximized: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub privacy: bool,
     pub focus: bool,
+    pub always_on_top: bool,
+    pub capture_shield: bool,
+    pub zoom_percent: u16,
     pub window: Option<WindowGeometry>,
 }
 
 const MIN_RESTORE_SIZE: u32 = 200;
+pub const MIN_ZOOM_PERCENT: u16 = 70;
+pub const MAX_ZOOM_PERCENT: u16 = 150;
+pub const DEFAULT_ZOOM_PERCENT: u16 = 100;
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            privacy: false,
+            focus: false,
+            always_on_top: false,
+            capture_shield: false,
+            zoom_percent: DEFAULT_ZOOM_PERCENT,
+            window: None,
+        }
+    }
+}
 
 impl Settings {
     pub fn load(path: &Path) -> Self {
@@ -33,6 +52,14 @@ impl Settings {
         }
     }
 
+    pub fn set_zoom_percent(&mut self, percent: u16) {
+        self.zoom_percent = percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
+    }
+
+    pub fn zoom_factor(&self) -> f64 {
+        f64::from(self.zoom_percent) / 100.0
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut settings = Settings::default();
         let (mut x, mut y, mut w, mut h) = (None, None, None, None);
@@ -46,6 +73,13 @@ impl Settings {
             match key.trim() {
                 "privacy" => settings.privacy = value == "1",
                 "focus" => settings.focus = value == "1",
+                "always_on_top" => settings.always_on_top = value == "1",
+                "capture_shield" => settings.capture_shield = value == "1",
+                "zoom_percent" => {
+                    if let Ok(z) = value.parse::<u16>() {
+                        settings.set_zoom_percent(z);
+                    }
+                }
                 "window.x" => x = value.parse::<i32>().ok(),
                 "window.y" => y = value.parse::<i32>().ok(),
                 "window.width" => w = value.parse::<u32>().ok(),
@@ -72,7 +106,14 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let flag = |b: bool| if b { "1" } else { "0" };
-        let mut out = format!("privacy={}\nfocus={}\n", flag(self.privacy), flag(self.focus));
+        let mut out = format!(
+            "privacy={}\nfocus={}\nalways_on_top={}\ncapture_shield={}\nzoom_percent={}\n",
+            flag(self.privacy),
+            flag(self.focus),
+            flag(self.always_on_top),
+            flag(self.capture_shield),
+            self.zoom_percent
+        );
         if let Some(g) = self.window {
             out.push_str(&format!(
                 "window.x={}\nwindow.y={}\nwindow.width={}\nwindow.height={}\nwindow.maximized={}\n",
@@ -96,6 +137,9 @@ mod tests {
         let original = Settings {
             privacy: true,
             focus: false,
+            always_on_top: true,
+            capture_shield: true,
+            zoom_percent: 115,
             window: Some(WindowGeometry {
                 x: -8,
                 y: 40,
@@ -108,11 +152,12 @@ mod tests {
     }
 
     #[test]
-    fn ignores_garbage_and_tiny_windows() {
+    fn clamps_zoom_and_ignores_tiny_windows() {
         let parsed = Settings::parse(
-            "nonsense\nprivacy=1\nwindow.x=10\nwindow.y=10\nwindow.width=50\nwindow.height=50\n",
+            "nonsense\nprivacy=1\nzoom_percent=300\nwindow.x=10\nwindow.y=10\nwindow.width=50\nwindow.height=50\n",
         );
         assert!(parsed.privacy);
+        assert_eq!(parsed.zoom_percent, MAX_ZOOM_PERCENT);
         assert_eq!(parsed.window, None);
     }
 
