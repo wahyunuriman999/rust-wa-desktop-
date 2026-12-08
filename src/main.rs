@@ -84,6 +84,7 @@ enum AppEvent {
     OpenSecondAccount,
     TrimRamNow,
     OpenDownloads,
+    OpenVaultDir,
     PickDownloadDir,
     DownloadDirPicked(Option<PathBuf>),
     ResetDownloadDir,
@@ -97,7 +98,9 @@ enum AppEvent {
     SetAccount(String),
     ActiveChatChanged(String, bool),
     CreatePortal(String, String),
+    CreatePortalFull(String, String, Vec<String>, Vec<String>),
     UpdatePortal(String, String, String),
+    UpdatePortalFull(String, String, String, Vec<String>, Vec<String>),
     DeletePortal(String),
     TogglePortalChat(String, String),
     TogglePortalPin(String, String),
@@ -131,6 +134,55 @@ fn parse_ipc_command(body: &str) -> Option<AppEvent> {
     if let Some(rest) = body.strip_prefix("active_chat:") {
         let (chat, grp) = rest.split_once('\t').unwrap_or((rest, "0"));
         return Some(AppEvent::ActiveChatChanged(chat.to_string(), grp == "1"));
+    }
+    if let Some(rest) = body.strip_prefix("portal_create_full:") {
+        let parts: Vec<&str> = rest.splitn(4, '\t').collect();
+        let name = parts.first().copied().unwrap_or("").to_string();
+        let kw = parts.get(1).copied().unwrap_or("").to_string();
+        let chats = parts
+            .get(2)
+            .copied()
+            .unwrap_or("")
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let pins = parts
+            .get(3)
+            .copied()
+            .unwrap_or("")
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        return Some(AppEvent::CreatePortalFull(name, kw, chats, pins));
+    }
+    if let Some(rest) = body.strip_prefix("portal_update_full:") {
+        let parts: Vec<&str> = rest.splitn(5, '\t').collect();
+        let id = parts.first().copied()?.to_string();
+        let name = parts.get(1).copied()?.to_string();
+        let kw = parts.get(2).copied().unwrap_or("").to_string();
+        let chats = parts
+            .get(3)
+            .copied()
+            .unwrap_or("")
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let pins = parts
+            .get(4)
+            .copied()
+            .unwrap_or("")
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        return Some(AppEvent::UpdatePortalFull(id, name, kw, chats, pins));
     }
     if let Some(rest) = body.strip_prefix("portal_create:") {
         let (name, kw) = rest.split_once('\t').unwrap_or((rest, ""));
@@ -193,6 +245,7 @@ fn parse_ipc_command(body: &str) -> Option<AppEvent> {
         "open_second_account" => Some(AppEvent::OpenSecondAccount),
         "trim_ram" => Some(AppEvent::TrimRamNow),
         "open_downloads" => Some(AppEvent::OpenDownloads),
+        "open_vault_dir" => Some(AppEvent::OpenVaultDir),
         "pick_download_dir" => Some(AppEvent::PickDownloadDir),
         "reset_download_dir" => Some(AppEvent::ResetDownloadDir),
         "toggle_download_ask" => Some(AppEvent::ToggleDownloadAsk),
@@ -588,7 +641,7 @@ fn main() -> wry::Result<()> {
         None,
     );
     let dl_org_item = CheckMenuItem::new(
-        "Auto-Rapi Folder per Portal & Chat",
+        "Auto-Rapi Folder per Categorize & Chat",
         true,
         settings.download_organize_by_portal,
         None,
@@ -1011,6 +1064,9 @@ fn main() -> wry::Result<()> {
                 AppEvent::OpenDownloads => {
                     downloads::open_folder(&downloads::effective_download_root(&settings));
                 }
+                AppEvent::OpenVaultDir => {
+                    downloads::open_folder(&vault.account_dir());
+                }
                 AppEvent::PickDownloadDir => {
                     if !folder_pick_in_flight {
                         folder_pick_in_flight = true;
@@ -1077,7 +1133,7 @@ fn main() -> wry::Result<()> {
                     show_toast(
                         &webview,
                         if settings.download_organize_by_portal {
-                            "Folder unduhan otomatis dirapikan per Portal & Chat"
+                            "Folder unduhan otomatis dirapikan per Categorize & Chat"
                         } else {
                             "Unduhan disimpan langsung di folder utama"
                         },
@@ -1113,7 +1169,7 @@ fn main() -> wry::Result<()> {
                     sync_download_context(&dl_ctx, &settings, &vault, &active_chat);
                 }
                 AppEvent::CreatePortal(name, keywords) => {
-                    if vault.create_portal(&name, &keywords).is_some() {
+                    if let Some(id) = vault.create_portal(&name, &keywords) {
                         sync_download_context(&dl_ctx, &settings, &vault, &active_chat);
                         sync_page_state(
                             &webview,
@@ -1123,7 +1179,32 @@ fn main() -> wry::Result<()> {
                             mini_mode,
                             locked,
                         );
-                        show_toast(&webview, &format!("Portal \"{}\" dibuat", name.trim()));
+                        let id_esc = js_escape(&id);
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__wadSelectCategory && window.__wadSelectCategory(\"{id_esc}\");"
+                        ));
+                        show_toast(&webview, &format!("Categorize \"{}\" dibuat", name.trim()));
+                    }
+                }
+                AppEvent::CreatePortalFull(name, keywords, chats, pins) => {
+                    if let Some(id) = vault.create_portal_with_members(&name, &keywords, &chats, &pins) {
+                        sync_download_context(&dl_ctx, &settings, &vault, &active_chat);
+                        sync_page_state(
+                            &webview,
+                            &settings,
+                            &snippet_store,
+                            &vault,
+                            mini_mode,
+                            locked,
+                        );
+                        let id_esc = js_escape(&id);
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__wadSelectCategory && window.__wadSelectCategory(\"{id_esc}\");"
+                        ));
+                        show_toast(
+                            &webview,
+                            &format!("Categorize \"{}\" dibuat ({} chat)", name.trim(), chats.len()),
+                        );
                     }
                 }
                 AppEvent::UpdatePortal(id, name, keywords) => {
@@ -1137,7 +1218,24 @@ fn main() -> wry::Result<()> {
                             mini_mode,
                             locked,
                         );
-                        show_toast(&webview, &format!("Portal \"{}\" diperbarui", name.trim()));
+                        show_toast(&webview, &format!("Categorize \"{}\" diperbarui", name.trim()));
+                    }
+                }
+                AppEvent::UpdatePortalFull(id, name, keywords, chats, pins) => {
+                    if vault.update_portal_full(&id, &name, &keywords, &chats, &pins) {
+                        sync_download_context(&dl_ctx, &settings, &vault, &active_chat);
+                        sync_page_state(
+                            &webview,
+                            &settings,
+                            &snippet_store,
+                            &vault,
+                            mini_mode,
+                            locked,
+                        );
+                        show_toast(
+                            &webview,
+                            &format!("Categorize \"{}\" disimpan ({} chat)", name.trim(), chats.len()),
+                        );
                     }
                 }
                 AppEvent::DeletePortal(id) => {
@@ -1151,7 +1249,7 @@ fn main() -> wry::Result<()> {
                             mini_mode,
                             locked,
                         );
-                        show_toast(&webview, "Portal dihapus");
+                        show_toast(&webview, "Categorize dihapus");
                     }
                 }
                 AppEvent::TogglePortalChat(id, chat) => {
@@ -1166,9 +1264,9 @@ fn main() -> wry::Result<()> {
                             locked,
                         );
                         let msg = if added {
-                            format!("\"{chat}\" ditambahkan ke portal")
+                            format!("\"{chat}\" ditambahkan ke Categorize")
                         } else {
-                            format!("\"{chat}\" dikeluarkan dari portal")
+                            format!("\"{chat}\" dikeluarkan dari Categorize")
                         };
                         show_toast(&webview, &msg);
                     }
@@ -1184,7 +1282,7 @@ fn main() -> wry::Result<()> {
                             locked,
                         );
                         let msg = if pinned {
-                            format!("\"{chat}\" disematkan di portal")
+                            format!("\"{chat}\" disematkan di Categorize")
                         } else {
                             format!("Pin \"{chat}\" dilepas")
                         };
@@ -1204,9 +1302,9 @@ fn main() -> wry::Result<()> {
                         show_toast(
                             &webview,
                             if muted {
-                                "Notifikasi portal ini disenyapkan"
+                                "Notifikasi Categorize ini disenyapkan"
                             } else {
-                                "Notifikasi portal ini diaktifkan kembali"
+                                "Notifikasi Categorize ini diaktifkan kembali"
                             },
                         );
                     }

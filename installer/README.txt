@@ -1,4 +1,4 @@
-WhatsApp Desktop (Rust + Native WebView2) - v0.6.0 (Windows x64)
+WhatsApp Desktop (Rust + Native WebView2) - v0.6.1 (Windows x64)
 ====================================================================
 
 CARA INSTALL
@@ -7,8 +7,9 @@ CARA INSTALL
 3. Shortcut "WhatsApp Desktop" dibuat di Desktop & Start Menu dengan ikon WA x Rust.
 4. Protokol "whatsapp://" otomatis terdaftar dan aplikasi siap di system tray setiap Windows menyala.
 
-FITUR BARU v0.6.0
-- Portal Pengelompokan Grup & Chat (Kerja, Kampus, dll.) menyatu di bawah search bar WhatsApp (adaptif tema Terang & Gelap), lengkap dengan aturan kata kunci otomatis, Pin tanpa batas per portal, Mute per portal, Unread Queue (Alt+U), dan Rak File Portal.
+FITUR BARU v0.6.1
+- Categorize Pengelompokan Grup & Chat: klik "+ Categorize" langsung pilih grup/chat & Pin tanpa batas dalam 1 langkah (adaptif tema Terang & Gelap).
+- Aksi 1-klik langsung terlihat di bar Categorize: Cari Pintar (juga menempel di search bar), Rak File, Lompat Unread (Alt+U), Mute per Categorize, Kelola Pin, dan Pengaturan Unduhan + Brankas Lokal.
 - Cari Pintar (Ctrl+Shift+F / tombol "Pintar" di search bar): filter jenis file (PDF, Excel, Word, PPT, Foto, Video, VN, Link), rentang tanggal, grup/personal, portal, pengirim, serta bahasa santai (mis. "excel dari budi minggu lalu di kerja").
 - Brankas Lokal per Nomor WA: portal, indeks pesan, dan arsip file unduhan tersimpan lokal di bawah nomor aktif sehingga tetap utuh saat logout dan login ulang di nomor yang sama.
 - Pengatur Lokasi Unduhan Fleksibel: default otomatis rapi per Portal & Chat (Downloads\WhatsApp\<Portal>\<Chat>), bisa ganti folder default, bisa aktifkan mode "Tanya Lokasi Setiap Unduh (Save As)", serta notifikasi berhasil di Windows Action Center & tombol Buka/Folder.

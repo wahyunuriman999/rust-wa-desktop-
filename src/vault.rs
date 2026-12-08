@@ -186,7 +186,7 @@ impl Vault {
         &self.account_label
     }
 
-    fn account_dir(&self) -> PathBuf {
+    pub fn account_dir(&self) -> PathBuf {
         self.root_dir.join(&self.account_key)
     }
 
@@ -333,18 +333,35 @@ impl Vault {
     }
 
     pub fn create_portal(&mut self, name: &str, keywords_csv: &str) -> Option<String> {
+        self.create_portal_with_members(name, keywords_csv, &[], &[])
+    }
+
+    pub fn create_portal_with_members(
+        &mut self,
+        name: &str,
+        keywords_csv: &str,
+        chats: &[String],
+        pinned: &[String],
+    ) -> Option<String> {
         let clean_name = name.trim();
         if clean_name.is_empty() {
             return None;
         }
         let id = make_portal_id(clean_name, &self.portals);
         let keywords = parse_csv_list(keywords_csv);
+        let mut clean_chats = dedup_names(chats);
+        let clean_pinned = dedup_names(pinned);
+        for p in &clean_pinned {
+            if !clean_chats.iter().any(|c| c.eq_ignore_ascii_case(p)) {
+                clean_chats.push(p.clone());
+            }
+        }
         self.portals.push(Portal {
             id: id.clone(),
             name: clean_name.to_string(),
             keywords,
-            chats: Vec::new(),
-            pinned_chats: Vec::new(),
+            chats: clean_chats,
+            pinned_chats: clean_pinned,
             muted: false,
         });
         self.save_portals();
@@ -361,6 +378,36 @@ impl Vault {
         };
         p.name = clean_name.to_string();
         p.keywords = parse_csv_list(keywords_csv);
+        self.save_portals();
+        true
+    }
+
+    pub fn update_portal_full(
+        &mut self,
+        id: &str,
+        name: &str,
+        keywords_csv: &str,
+        chats: &[String],
+        pinned: &[String],
+    ) -> bool {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return false;
+        }
+        let Some(p) = self.portals.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        let mut clean_chats = dedup_names(chats);
+        let clean_pinned = dedup_names(pinned);
+        for pin in &clean_pinned {
+            if !clean_chats.iter().any(|c| c.eq_ignore_ascii_case(pin)) {
+                clean_chats.push(pin.clone());
+            }
+        }
+        p.name = clean_name.to_string();
+        p.keywords = parse_csv_list(keywords_csv);
+        p.chats = clean_chats;
+        p.pinned_chats = clean_pinned;
         self.save_portals();
         true
     }
@@ -916,6 +963,22 @@ fn make_portal_id(name: &str, existing: &[Portal]) -> String {
     format!("{base}-x")
 }
 
+fn dedup_names(items: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let clean = item.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let low = clean.to_ascii_lowercase();
+        if seen.insert(low) {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
 fn parse_csv_list(csv: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -1278,6 +1341,19 @@ mod tests {
         let res_personal = v.search(&q_personal, 20);
         assert_eq!(res_personal.len(), 1);
         assert_eq!(res_personal[0].chat, "Budi");
+
+        // One-step Categorize creation with pre-selected groups & pins
+        let created_id = v
+            .create_portal_with_members(
+                "Oatside",
+                "OATSIDE",
+                &["[Pak Hendra] ASM".into(), "Eka novi".into()],
+                &["[Pak Hendra] ASM".into()],
+            )
+            .unwrap();
+        let cat = v.portals.iter().find(|p| p.id == created_id).unwrap();
+        assert_eq!(cat.chats.len(), 2);
+        assert!(cat.is_pinned("[Pak Hendra] ASM"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

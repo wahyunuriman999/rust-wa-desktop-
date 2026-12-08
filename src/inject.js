@@ -24,8 +24,8 @@
     vaultFiles: 0,
   };
 
-  let activePortalId = ''; // '' = Semua
-  let detectedChats = []; // known chat titles from #pane-side
+  let activeCatId = ''; // '' = Semua
+  let detectedChats = []; // [{ title, isGroup, community }]
   let lastBoundAccount = '';
   let lastActiveChat = '';
   let lastActiveIsGroup = false;
@@ -46,8 +46,10 @@
   let activeIndex = 0;
   let currentEntries = [];
 
-  // Native Portal & Smart Search elements
-  let portalBarEl = null;
+  // Native Categorize, Smart Search & Settings Popover elements
+  let catWrapEl = null;
+  let catBarEl = null;
+  let catToolsEl = null;
   let smartBtnEl = null;
   let smartPanelEl = null;
   let smartInputEl = null;
@@ -57,10 +59,11 @@
   let smartDateRowEl = null;
   let smartDateFromEl = null;
   let smartDateToEl = null;
-  let smartPortalSelectEl = null;
+  let smartCatSelectEl = null;
   let smartSenderInputEl = null;
   let smartSearchTimer = null;
-  let portalModalEl = null;
+  let catModalEl = null;
+  let dlVaultPopoverEl = null;
   let ctxMenuEl = null;
 
   const smartState = {
@@ -88,6 +91,8 @@
       .replace(/[\r\n\t]+/g, ' ')
       .trim();
 
+  const cleanPipeItem = (s) => cleanField(s).replace(/\|/g, ' ');
+
   const css = `
     :root {
       --wad-bg: #111b21;
@@ -103,6 +108,8 @@
       --wad-pill-text: #aebac1;
       --wad-pill-active-bg: #0a332c;
       --wad-pill-active-text: #00a884;
+      --wad-warn-bg: #3b2a14;
+      --wad-warn-text: #f5b942;
       --wad-danger: #f15c6d;
       --wad-shadow: 0 14px 38px rgba(0, 0, 0, 0.52);
     }
@@ -120,6 +127,8 @@
       --wad-pill-text: #54656f;
       --wad-pill-active-bg: #d9fdd3;
       --wad-pill-active-text: #008069;
+      --wad-warn-bg: #fff4e5;
+      --wad-warn-text: #b25e09;
       --wad-danger: #ea0038;
       --wad-shadow: 0 10px 30px rgba(11, 20, 26, 0.16);
     }
@@ -136,26 +145,39 @@
       filter: none;
     }
 
-    /* Native Portal Strip integrated inside #side */
-    #wad-portal-bar {
+    /* Native Categorize Strip integrated inside #side */
+    #wad-cat-wrap {
       display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 12px 7px 12px;
+      flex-direction: column;
       background: var(--wad-bg);
       border-bottom: 1px solid var(--wad-border);
-      overflow-x: auto;
-      scrollbar-width: none;
       flex-shrink: 0;
       font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
       user-select: none;
     }
+    #wad-portal-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px 4px 12px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
     #wad-portal-bar::-webkit-scrollbar { display: none; }
+    #wad-cat-tools {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 12px 7px 12px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    #wad-cat-tools::-webkit-scrollbar { display: none; }
     .wad-ptab {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      height: 29px;
+      height: 28px;
       padding: 0 11px;
       border-radius: 999px;
       border: 1px solid transparent;
@@ -176,6 +198,10 @@
       color: var(--wad-pill-active-text);
       font-weight: 600;
     }
+    .wad-ptab.muted-pill {
+      background: var(--wad-warn-bg);
+      color: var(--wad-warn-text);
+    }
     .wad-ptab-badge {
       display: inline-flex;
       align-items: center;
@@ -190,25 +216,6 @@
       font-weight: 700;
       line-height: 1;
     }
-    .wad-ptab-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 27px;
-      height: 27px;
-      padding: 0;
-      border-radius: 999px;
-      border: 1px solid var(--wad-border);
-      background: transparent;
-      color: var(--wad-muted);
-      cursor: pointer;
-      font-size: 13px;
-      flex-shrink: 0;
-    }
-    .wad-ptab-icon:hover {
-      background: var(--wad-hover);
-      color: var(--wad-text);
-    }
     .wad-ptab-add {
       background: transparent;
       border: 1px dashed var(--wad-border);
@@ -220,8 +227,42 @@
       color: var(--wad-accent);
       background: transparent;
     }
+    .wad-tool-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--wad-border);
+      background: transparent;
+      color: var(--wad-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .wad-tool-chip:hover {
+      background: var(--wad-hover);
+      color: var(--wad-text);
+      border-color: var(--wad-accent);
+    }
+    .wad-tool-chip.active {
+      background: var(--wad-pill-active-bg);
+      color: var(--wad-pill-active-text);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .wad-tool-chip.muted-on {
+      background: var(--wad-warn-bg);
+      color: var(--wad-warn-text);
+      border-color: transparent;
+      font-weight: 600;
+    }
 
-    /* Chat row filtering & pin marker inside active portal */
+    /* Chat row filtering & pin marker inside active Categorize */
     .wad-row-hidden {
       visibility: hidden !important;
       pointer-events: none !important;
@@ -261,7 +302,7 @@
     }
     #pane-side [role="listitem"]:hover .wad-row-portal-btn,
     #pane-side [role="row"]:hover .wad-row-portal-btn {
-      opacity: 0.92;
+      opacity: 0.94;
     }
     .wad-row-portal-btn:hover {
       background: var(--wad-pill-active-bg);
@@ -269,38 +310,42 @@
       border-color: var(--wad-accent);
     }
 
-    /* Smart Search trigger button embedded in WhatsApp search bar */
+    /* Smart Search trigger button embedded directly in WhatsApp search bar */
     #wad-smart-btn {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 10;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 4px;
-      height: 28px;
+      height: 26px;
       padding: 0 9px;
-      margin-left: 4px;
       border-radius: 999px;
-      border: 1px solid transparent;
-      background: transparent;
+      border: 1px solid var(--wad-border);
+      background: var(--wad-bg);
       color: var(--wad-muted);
       cursor: pointer;
       font-family: "Segoe UI", system-ui, sans-serif;
-      font-size: 12px;
-      font-weight: 500;
-      flex-shrink: 0;
-      transition: background 120ms ease, color 120ms ease;
+      font-size: 11.5px;
+      font-weight: 600;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
     }
     #wad-smart-btn:hover, #wad-smart-btn.active {
       background: var(--wad-pill-active-bg);
       color: var(--wad-pill-active-text);
+      border-color: var(--wad-accent);
     }
 
-    /* Smart Search Popover anchored neatly to sidebar */
+    /* Smart Search Popover */
     #wad-smart-panel {
       position: fixed;
-      top: 108px;
+      top: 106px;
       left: 14px;
-      width: min(460px, calc(100vw - 28px));
-      max-height: calc(100vh - 130px);
+      width: min(470px, calc(100vw - 28px));
+      max-height: calc(100vh - 126px);
       z-index: 2147483635;
       background: var(--wad-bg);
       color: var(--wad-text);
@@ -480,6 +525,12 @@
       border-color: var(--wad-accent);
       color: var(--wad-accent);
     }
+    .wad-mini-btn.pinned {
+      background: var(--wad-pill-active-bg);
+      color: var(--wad-pill-active-text);
+      border-color: var(--wad-accent);
+      font-weight: 600;
+    }
     #wad-smart-footer {
       display: flex;
       align-items: center;
@@ -492,11 +543,60 @@
       color: var(--wad-muted);
     }
 
+    /* Downloads & Local Vault Quick Popover */
+    #wad-dl-popover {
+      position: fixed;
+      top: 138px;
+      left: 14px;
+      width: min(410px, calc(100vw - 28px));
+      z-index: 2147483638;
+      background: var(--wad-bg);
+      color: var(--wad-text);
+      border: 1px solid var(--wad-border);
+      border-radius: 14px;
+      box-shadow: var(--wad-shadow);
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+      font-family: "Segoe UI", system-ui, sans-serif;
+    }
+    #wad-dl-popover.open { display: flex; }
+    .wad-dlp-sec {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--wad-border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wad-dlp-sec:last-child { border-bottom: 0; }
+    .wad-dlp-title { font-size: 13px; font-weight: 600; }
+    .wad-dlp-sub { font-size: 11.5px; color: var(--wad-muted); line-height: 1.45; }
+    .wad-dlp-path {
+      font-size: 11.5px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--wad-surface);
+      color: var(--wad-text);
+      word-break: break-all;
+    }
+    .wad-dlp-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+    .wad-dlp-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
     /* Compact Native Context Menu */
     #wad-ctx-menu {
       position: fixed;
       z-index: 2147483644;
-      min-width: 210px;
+      min-width: 225px;
       background: var(--wad-bg);
       color: var(--wad-text);
       border: 1px solid var(--wad-border);
@@ -525,13 +625,9 @@
     }
     .wad-ctx-item:hover { background: var(--wad-hover); }
     .wad-ctx-item.danger { color: var(--wad-danger); }
-    .wad-ctx-sep {
-      height: 1px;
-      background: var(--wad-border);
-      margin: 3px 6px;
-    }
+    .wad-ctx-sep { height: 1px; background: var(--wad-border); margin: 3px 6px; }
 
-    /* Portal Create/Manage Modal */
+    /* Categorize Create/Manage Modal */
     #wad-portal-modal-bg {
       position: fixed;
       inset: 0;
@@ -544,8 +640,8 @@
     }
     #wad-portal-modal-bg.open { display: flex; }
     .wad-pm-card {
-      width: min(440px, 92vw);
-      max-height: 82vh;
+      width: min(470px, 92vw);
+      max-height: 85vh;
       display: flex;
       flex-direction: column;
       background: var(--wad-bg);
@@ -575,7 +671,7 @@
       font-size: 12px;
       font-weight: 600;
       color: var(--wad-muted);
-      margin-bottom: 4px;
+      margin-bottom: 2px;
     }
     .wad-pm-input {
       width: 100%;
@@ -590,11 +686,16 @@
       outline: none;
     }
     .wad-pm-input:focus { border-color: var(--wad-accent); }
+    .wad-pm-filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
     .wad-pm-chat-list {
-      max-height: 210px;
+      max-height: 230px;
       overflow-y: auto;
       border: 1px solid var(--wad-border);
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 4px;
       display: flex;
       flex-direction: column;
@@ -606,7 +707,7 @@
       justify-content: space-between;
       gap: 8px;
       padding: 6px 8px;
-      border-radius: 6px;
+      border-radius: 7px;
       font-size: 12.5px;
     }
     .wad-pm-chat-row:hover { background: var(--wad-hover); }
@@ -618,14 +719,28 @@
       cursor: pointer;
       flex: 1;
     }
-    .wad-pm-chat-left span {
+    .wad-pm-chat-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .wad-pm-chat-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+    .wad-pm-chat-comm {
+      font-size: 10.5px;
+      color: var(--wad-muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .wad-pm-foot {
       display: flex;
-      justify-content: flex-end;
+      justify-content: space-between;
+      align-items: center;
       gap: 8px;
       padding: 11px 16px;
       border-top: 1px solid var(--wad-border);
@@ -680,11 +795,7 @@
       padding: 2px 6px;
       white-space: nowrap;
     }
-    #wad-list {
-      max-height: 360px;
-      overflow-y: auto;
-      padding: 6px;
-    }
+    #wad-list { max-height: 360px; overflow-y: auto; padding: 6px; }
     .wad-row {
       display: flex;
       align-items: center;
@@ -696,12 +807,7 @@
       font-size: 13.5px;
     }
     .wad-row:hover, .wad-row.active { background: var(--wad-hover); }
-    .wad-row-main {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      min-width: 0;
-    }
+    .wad-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .wad-row-title {
       color: var(--wad-text);
       font-weight: 500;
@@ -716,12 +822,7 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .wad-row-right {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
-    }
+    .wad-row-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .wad-pill {
       font-size: 11px;
       font-weight: 600;
@@ -745,10 +846,7 @@
       font-size: 12px;
       line-height: 1;
     }
-    .wad-del:hover {
-      border-color: var(--wad-danger);
-      color: var(--wad-danger);
-    }
+    .wad-del:hover { border-color: var(--wad-danger); color: var(--wad-danger); }
     #wad-add-form {
       display: none;
       flex-direction: column;
@@ -796,7 +894,7 @@
       background: var(--wad-surface-alt);
     }
 
-    /* Interactive Toast (supports Buka & Folder buttons after download) */
+    /* Interactive Toast */
     #wad-toast {
       position: fixed;
       right: 18px;
@@ -818,11 +916,7 @@
       transform: translateY(6px);
       transition: opacity 160ms ease, transform 160ms ease;
     }
-    #wad-toast.show {
-      opacity: 1;
-      pointer-events: auto;
-      transform: translateY(0);
-    }
+    #wad-toast.show { opacity: 1; pointer-events: auto; transform: translateY(0); }
     #wad-lock-screen {
       position: fixed;
       inset: 0;
@@ -906,23 +1000,24 @@
 
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('show'), filePath ? 4600 : 2100);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), filePath ? 4800 : 2200);
   };
 
-  // --- Portal Matching Helpers ---
-  const portalMatchesChat = (portal, chatName) => {
+  // --- Categorize Matching Helpers ---
+  const catMatchesChat = (cat, chatName, community) => {
     const needle = String(chatName || '').trim().toLowerCase();
+    const commLow = String(community || '').trim().toLowerCase();
     if (!needle) return false;
-    if ((portal.chats || []).some((c) => c.trim().toLowerCase() === needle)) return true;
-    return (portal.keywords || []).some((kw) => {
+    if ((cat.chats || []).some((c) => c.trim().toLowerCase() === needle)) return true;
+    return (cat.keywords || []).some((kw) => {
       const k = kw.trim().toLowerCase();
-      return k && needle.includes(k);
+      return k && (needle.includes(k) || (commLow && commLow.includes(k)));
     });
   };
 
-  const portalIsPinned = (portal, chatName) => {
+  const catIsPinned = (cat, chatName) => {
     const needle = String(chatName || '').trim().toLowerCase();
-    return (portal.pinned || []).some((c) => c.trim().toLowerCase() === needle);
+    return (cat.pinned || []).some((c) => c.trim().toLowerCase() === needle);
   };
 
   const getChatRows = () => {
@@ -933,24 +1028,85 @@
     return rows;
   };
 
+  // Extracts accurate chat/group title even for WhatsApp Community sub-groups
+  // where line 1 is the community name and line 2 is the actual group name.
   const extractRowInfo = (row) => {
-    const titleEl =
-      row.querySelector('span[dir="auto"][title]') ||
-      row.querySelector('span[title]');
-    const title = titleEl ? (titleEl.getAttribute('title') || titleEl.textContent || '').trim() : '';
+    const rowRect = row.getBoundingClientRect();
+    const midY = rowRect.top + rowRect.height * 0.62;
+    const titledSpans = Array.from(row.querySelectorAll('span[title]'))
+      .map((el) => ({
+        el,
+        text: (el.getAttribute('title') || el.textContent || '').trim(),
+        rect: el.getBoundingClientRect(),
+      }))
+      .filter(
+        (x) =>
+          x.text &&
+          !/^\d{1,2}[:.]\d{2}(\s*[AP]M)?$/i.test(x.text) &&
+          x.text.toLowerCase() !== 'diarsipkan' &&
+          x.text.toLowerCase() !== 'archived'
+      );
+
+    const upperSpans = titledSpans.filter((x) => x.rect.height > 0 && x.rect.top <= midY);
+    let title = '';
+    let community = '';
+    if (upperSpans.length >= 2) {
+      // Community sub-group row: first upper span is Community label, second is actual group title.
+      community = upperSpans[0].text;
+      title = upperSpans[1].text;
+    } else if (upperSpans.length === 1) {
+      title = upperSpans[0].text;
+    } else if (titledSpans.length > 0) {
+      title = titledSpans[0].text;
+    }
+
+    const lowerSpans = titledSpans.filter((x) => x.rect.top > midY && x.text !== title && x.text !== community);
+    const preview = lowerSpans.length > 0 ? lowerSpans[lowerSpans.length - 1].text : '';
+
     let unread = 0;
     const badge = row.querySelector('span[aria-label*="belum dibaca"], span[aria-label*="unread"]');
     if (badge) {
       const n = parseInt((badge.textContent || '').replace(/[^\d]/g, ''), 10);
       unread = Number.isFinite(n) && n > 0 ? n : 1;
     }
-    const previewEl = row.querySelector('span[dir="ltr"], span[title]:not(:first-child)');
-    const preview = previewEl ? (previewEl.textContent || '').trim() : '';
-    return { title, unread, preview };
+
+    const timeEl = Array.from(row.querySelectorAll('div, span')).find((el) => {
+      const t = (el.textContent || '').trim();
+      return el.children.length === 0 && /^\d{1,2}[:.]\d{2}$/.test(t);
+    });
+    const timeHm = timeEl ? timeEl.textContent.trim().replace('.', ':') : '';
+
+    const hasGroupIcon = Boolean(
+      community ||
+        row.querySelector('[data-icon*="default-group"], [data-icon*="community"]') ||
+        (preview && /^[^:]{2,32}:\s/.test(preview) && !preview.startsWith('Anda:'))
+    );
+
+    return { title, community, unread, preview, timeHm, isGroup: hasGroupIcon };
+  };
+
+  const refreshDetectedChats = () => {
+    const map = new Map();
+    detectedChats.forEach((c) => map.set(c.title.toLowerCase(), c));
+    getChatRows().forEach((row) => {
+      const info = extractRowInfo(row);
+      if (info.title) {
+        map.set(info.title.toLowerCase(), {
+          title: info.title,
+          isGroup: info.isGroup,
+          community: info.community,
+        });
+      }
+    });
+    detectedChats = Array.from(map.values()).slice(0, 260);
   };
 
   const closeCtxMenu = () => {
     if (ctxMenuEl) ctxMenuEl.classList.remove('open');
+  };
+
+  const closeDlPopover = () => {
+    if (dlVaultPopoverEl) dlVaultPopoverEl.classList.remove('open');
   };
 
   const openCtxMenu = (x, y, items) => {
@@ -992,58 +1148,68 @@
     ctxMenuEl.style.top = `${Math.max(8, top)}px`;
   };
 
-  const openChatAssignMenu = (chatName, x, y) => {
+  const openChatAssignMenu = (chatName, community, x, y) => {
     if (!chatName) return;
     const items = [];
     if (state.portals.length === 0) {
       items.push({
-        label: '+ Buat Portal Pertama…',
-        run: () => openPortalModal(null, chatName),
+        label: '+ Buat Categorize & Masukkan Chat Ini…',
+        run: () => openCategorizeModal(null, chatName),
       });
     } else {
       state.portals.forEach((p) => {
-        const inPortal = (p.chats || []).some((c) => c.toLowerCase() === chatName.toLowerCase());
-        const byRule = !inPortal && portalMatchesChat(p, chatName);
+        const inCat = (p.chats || []).some((c) => c.toLowerCase() === chatName.toLowerCase());
+        const byRule = !inCat && catMatchesChat(p, chatName, community);
         items.push({
-          label: `${inPortal ? '✓ ' : byRule ? '⚡ ' : ''}${p.name}`,
-          right: inPortal ? 'Ada' : byRule ? 'Otomatis' : '',
+          label: `${inCat ? '✓ ' : byRule ? '⚡ ' : ''}${p.name}`,
+          right: inCat ? 'Ada' : byRule ? 'Otomatis' : '',
           run: () => sendIpc(`portal_toggle_chat:${p.id}\t${cleanField(chatName)}`),
         });
       });
-      if (activePortalId) {
-        const activeP = state.portals.find((p) => p.id === activePortalId);
-        if (activeP) {
-          const pinned = portalIsPinned(activeP, chatName);
+      if (activeCatId) {
+        const activeC = state.portals.find((p) => p.id === activeCatId);
+        if (activeC) {
+          const pinned = catIsPinned(activeC, chatName);
           items.push({ sep: true });
           items.push({
-            label: pinned ? `Lepas Pin di ${activeP.name}` : `📌 Pin di atas (${activeP.name})`,
-            run: () => sendIpc(`portal_toggle_pin:${activeP.id}\t${cleanField(chatName)}`),
+            label: pinned ? `Lepas Pin di ${activeC.name}` : `📌 Pin di atas (${activeC.name})`,
+            run: () => sendIpc(`portal_toggle_pin:${activeC.id}\t${cleanField(chatName)}`),
           });
         }
       }
       items.push({ sep: true });
       items.push({
-        label: '+ Buat Portal Baru…',
-        run: () => openPortalModal(null, chatName),
+        label: '+ Buat Categorize Baru…',
+        run: () => openCategorizeModal(null, chatName),
       });
     }
     openCtxMenu(x, y, items);
   };
 
-  const openPortalModal = (portalToEdit, prefillChat) => {
+  // --- One-Step Categorize Modal (Pick Groups/Chats & Pins Immediately on Create!) ---
+  const openCategorizeModal = (catToEdit, prefillChat) => {
     ensureUi();
-    if (!portalModalEl) return;
-    const card = portalModalEl.querySelector('.wad-pm-card');
+    refreshDetectedChats();
+    if (!catModalEl) return;
+    const card = catModalEl.querySelector('.wad-pm-card');
     card.textContent = '';
+
+    const selectedSet = new Set(
+      (catToEdit ? catToEdit.chats || [] : prefillChat ? [prefillChat] : []).map((s) => s.trim())
+    );
+    const pinnedSet = new Set((catToEdit ? catToEdit.pinned || [] : []).map((s) => s.trim()));
+    let filterMode = 'all'; // 'all' | 'group'
 
     const head = document.createElement('div');
     head.className = 'wad-pm-head';
-    head.textContent = portalToEdit ? `Kelola Portal: ${portalToEdit.name}` : 'Buat Portal Grup & Chat Baru';
+    head.textContent = catToEdit
+      ? `Kelola Categorize: ${catToEdit.name}`
+      : 'Buat Categorize & Pilih Grup / Chat';
     const closeX = document.createElement('button');
     closeX.type = 'button';
     closeX.className = 'wad-del';
     closeX.textContent = '×';
-    closeX.addEventListener('click', () => portalModalEl.classList.remove('open'));
+    closeX.addEventListener('click', () => catModalEl.classList.remove('open'));
     head.appendChild(closeX);
 
     const body = document.createElement('div');
@@ -1051,11 +1217,11 @@
 
     const nameLbl = document.createElement('div');
     nameLbl.className = 'wad-pm-label';
-    nameLbl.textContent = 'Nama Portal (mis. Kerja, Kampus, Proyek)';
+    nameLbl.textContent = 'Nama Categorize (mis. Kerja, Kampus, Oatside, Proyek)';
     const nameIn = document.createElement('input');
     nameIn.className = 'wad-pm-input';
     nameIn.type = 'text';
-    nameIn.value = portalToEdit ? portalToEdit.name : '';
+    nameIn.value = catToEdit ? catToEdit.name : '';
     nameIn.placeholder = 'Contoh: Kerja';
 
     const kwLbl = document.createElement('div');
@@ -1064,133 +1230,340 @@
     const kwIn = document.createElement('input');
     kwIn.className = 'wad-pm-input';
     kwIn.type = 'text';
-    kwIn.value = portalToEdit ? (portalToEdit.keywords || []).join(', ') : '';
-    kwIn.placeholder = 'Mis: Koordinator, Proyek, TI, Kelas, Dosen';
+    kwIn.value = catToEdit ? (catToEdit.keywords || []).join(', ') : '';
+    kwIn.placeholder = 'Mis: OATSIDE, SPG, Kelas, Dosen';
+
+    const pickLbl = document.createElement('div');
+    pickLbl.className = 'wad-pm-label';
+    pickLbl.textContent = 'Pilih Grup / Chat & Pin Tanpa Batas ke Categorize Ini';
+
+    const filterBar = document.createElement('div');
+    filterBar.className = 'wad-pm-filter-bar';
+    const filterInput = document.createElement('input');
+    filterInput.className = 'wad-pm-input';
+    filterInput.style.flex = '1';
+    filterInput.type = 'text';
+    filterInput.placeholder = 'Cari nama grup atau chat…';
+
+    const grpOnlyBtn = document.createElement('button');
+    grpOnlyBtn.type = 'button';
+    grpOnlyBtn.className = 'wad-fchip';
+    grpOnlyBtn.textContent = 'Grup saja';
+    grpOnlyBtn.addEventListener('click', () => {
+      filterMode = filterMode === 'group' ? 'all' : 'group';
+      grpOnlyBtn.classList.toggle('active', filterMode === 'group');
+      renderChecklist();
+    });
+    filterBar.appendChild(filterInput);
+    filterBar.appendChild(grpOnlyBtn);
+
+    const chatList = document.createElement('div');
+    chatList.className = 'wad-pm-chat-list';
+
+    const countSpan = document.createElement('span');
+    countSpan.style.fontSize = '12px';
+    countSpan.style.color = 'var(--wad-muted)';
+
+    const mergedMap = new Map();
+    detectedChats.forEach((c) => mergedMap.set(c.title.toLowerCase(), c));
+    selectedSet.forEach((name) => {
+      if (!mergedMap.has(name.toLowerCase())) {
+        mergedMap.set(name.toLowerCase(), { title: name, isGroup: false, community: '' });
+      }
+    });
+    const allCandidates = Array.from(mergedMap.values());
+
+    const renderChecklist = () => {
+      const q = filterInput.value.trim().toLowerCase();
+      const kwList = kwIn.value
+        .split(/[,;|]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      chatList.textContent = '';
+
+      const filtered = allCandidates.filter((item) => {
+        if (filterMode === 'group' && !item.isGroup) return false;
+        if (q) {
+          const hay = `${item.title} ${item.community || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      countSpan.textContent = `${selectedSet.size} dipilih · ${pinnedSet.size} di-pin`;
+
+      if (filtered.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'wad-row-sub';
+        empty.style.padding = '12px 8px';
+        empty.textContent = 'Tidak ada grup/chat cocok. Gulir daftar chat WhatsApp agar lebih banyak terbaca.';
+        chatList.appendChild(empty);
+        return;
+      }
+
+      filtered.forEach((item) => {
+        const row = document.createElement('div');
+        row.className = 'wad-pm-chat-row';
+
+        const left = document.createElement('label');
+        left.className = 'wad-pm-chat-left';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        const isManual = Array.from(selectedSet).some(
+          (s) => s.toLowerCase() === item.title.toLowerCase()
+        );
+        const isAuto =
+          !isManual &&
+          kwList.some(
+            (k) =>
+              item.title.toLowerCase().includes(k) ||
+              (item.community && item.community.toLowerCase().includes(k))
+          );
+        cb.checked = isManual || isAuto;
+        cb.addEventListener('change', () => {
+          if (cb.checked) {
+            selectedSet.add(item.title);
+          } else {
+            for (const s of Array.from(selectedSet)) {
+              if (s.toLowerCase() === item.title.toLowerCase()) selectedSet.delete(s);
+            }
+            for (const p of Array.from(pinnedSet)) {
+              if (p.toLowerCase() === item.title.toLowerCase()) pinnedSet.delete(p);
+            }
+          }
+          renderChecklist();
+        });
+
+        const textWrap = document.createElement('div');
+        textWrap.className = 'wad-pm-chat-text';
+        const nm = document.createElement('span');
+        nm.className = 'wad-pm-chat-name';
+        nm.textContent = isAuto ? `${item.title} (auto)` : item.title;
+        textWrap.appendChild(nm);
+        if (item.community) {
+          const cm = document.createElement('span');
+          cm.className = 'wad-pm-chat-comm';
+          cm.textContent = item.community;
+          textWrap.appendChild(cm);
+        }
+
+        left.appendChild(cb);
+        left.appendChild(textWrap);
+
+        const pinBtn = document.createElement('button');
+        pinBtn.type = 'button';
+        const isPinned = Array.from(pinnedSet).some(
+          (p) => p.toLowerCase() === item.title.toLowerCase()
+        );
+        pinBtn.className = isPinned ? 'wad-mini-btn pinned' : 'wad-mini-btn';
+        pinBtn.textContent = isPinned ? '📌 Pinned' : 'Pin';
+        pinBtn.addEventListener('click', () => {
+          if (isPinned) {
+            for (const p of Array.from(pinnedSet)) {
+              if (p.toLowerCase() === item.title.toLowerCase()) pinnedSet.delete(p);
+            }
+          } else {
+            selectedSet.add(item.title);
+            pinnedSet.add(item.title);
+          }
+          renderChecklist();
+        });
+
+        row.appendChild(left);
+        row.appendChild(pinBtn);
+        chatList.appendChild(row);
+      });
+    };
+
+    filterInput.addEventListener('input', renderChecklist);
+    kwIn.addEventListener('input', renderChecklist);
+    renderChecklist();
 
     body.appendChild(nameLbl);
     body.appendChild(nameIn);
     body.appendChild(kwLbl);
     body.appendChild(kwIn);
-
-    if (portalToEdit) {
-      const chatLbl = document.createElement('div');
-      chatLbl.className = 'wad-pm-label';
-      chatLbl.textContent = 'Pilih Chat / Grup & Pin Tanpa Batas di Portal Ini';
-      body.appendChild(chatLbl);
-
-      const chatList = document.createElement('div');
-      chatList.className = 'wad-pm-chat-list';
-      const mergedNames = Array.from(
-        new Set([...(portalToEdit.chats || []), ...detectedChats])
-      ).filter(Boolean);
-
-      if (mergedNames.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'wad-row-sub';
-        empty.style.padding = '8px';
-        empty.textContent = 'Daftar chat belum terbaca. Buka WhatsApp lalu gulir daftar chat.';
-        chatList.appendChild(empty);
-      } else {
-        mergedNames.forEach((chatName) => {
-          const row = document.createElement('div');
-          row.className = 'wad-pm-chat-row';
-
-          const left = document.createElement('label');
-          left.className = 'wad-pm-chat-left';
-          const cb = document.createElement('input');
-          cb.type = 'checkbox';
-          const isManual = (portalToEdit.chats || []).some(
-            (c) => c.toLowerCase() === chatName.toLowerCase()
-          );
-          const isAuto = !isManual && portalMatchesChat(portalToEdit, chatName);
-          cb.checked = isManual || isAuto;
-          cb.addEventListener('change', () => {
-            sendIpc(`portal_toggle_chat:${portalToEdit.id}\t${cleanField(chatName)}`);
-          });
-          const sp = document.createElement('span');
-          sp.textContent = isAuto ? `${chatName} (auto)` : chatName;
-          left.appendChild(cb);
-          left.appendChild(sp);
-
-          const pinBtn = document.createElement('button');
-          pinBtn.type = 'button';
-          pinBtn.className = 'wad-mini-btn';
-          const isPinned = portalIsPinned(portalToEdit, chatName);
-          pinBtn.textContent = isPinned ? '📌 Pinned' : 'Pin';
-          pinBtn.addEventListener('click', () => {
-            sendIpc(`portal_toggle_pin:${portalToEdit.id}\t${cleanField(chatName)}`);
-            pinBtn.textContent = pinBtn.textContent.includes('Pinned') ? 'Pin' : '📌 Pinned';
-          });
-
-          row.appendChild(left);
-          row.appendChild(pinBtn);
-          chatList.appendChild(row);
-        });
-      }
-      body.appendChild(chatList);
-    }
+    body.appendChild(pickLbl);
+    body.appendChild(filterBar);
+    body.appendChild(chatList);
 
     const foot = document.createElement('div');
     foot.className = 'wad-pm-foot';
+    const footRight = document.createElement('div');
+    footRight.style.display = 'flex';
+    footRight.style.gap = '8px';
+
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'wad-btn';
-    cancelBtn.textContent = 'Tutup';
-    cancelBtn.addEventListener('click', () => portalModalEl.classList.remove('open'));
+    cancelBtn.textContent = 'Batal';
+    cancelBtn.addEventListener('click', () => catModalEl.classList.remove('open'));
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'wad-btn primary';
-    saveBtn.textContent = portalToEdit ? 'Simpan Perubahan' : 'Buat Portal';
+    saveBtn.textContent = catToEdit ? 'Simpan Perubahan' : 'Simpan Categorize';
     saveBtn.addEventListener('click', () => {
       const n = cleanField(nameIn.value);
       const k = cleanField(kwIn.value);
-      if (!n) return;
-      if (portalToEdit) {
-        sendIpc(`portal_update:${portalToEdit.id}\t${n}\t${k}`);
-      } else {
-        sendIpc(`portal_create:${n}\t${k}`);
-        if (prefillChat) {
-          const slug = n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'portal';
-          setTimeout(() => sendIpc(`portal_toggle_chat:${slug}\t${cleanField(prefillChat)}`), 200);
-        }
+      if (!n) {
+        nameIn.focus();
+        showToast('Isi nama Categorize dulu (mis. Kerja atau Kampus)');
+        return;
       }
-      portalModalEl.classList.remove('open');
+      const chatsPipe = Array.from(selectedSet).map(cleanPipeItem).filter(Boolean).join('|');
+      const pinsPipe = Array.from(pinnedSet).map(cleanPipeItem).filter(Boolean).join('|');
+      if (catToEdit) {
+        sendIpc(`portal_update_full:${catToEdit.id}\t${n}\t${k}\t${chatsPipe}\t${pinsPipe}`);
+      } else {
+        sendIpc(`portal_create_full:${n}\t${k}\t${chatsPipe}\t${pinsPipe}`);
+      }
+      catModalEl.classList.remove('open');
     });
 
     nameIn.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') saveBtn.click();
     });
 
-    foot.appendChild(cancelBtn);
-    foot.appendChild(saveBtn);
+    footRight.appendChild(cancelBtn);
+    footRight.appendChild(saveBtn);
+    foot.appendChild(countSpan);
+    foot.appendChild(footRight);
+
     card.appendChild(head);
     card.appendChild(body);
     card.appendChild(foot);
 
-    portalModalEl.classList.add('open');
+    catModalEl.classList.add('open');
     setTimeout(() => nameIn.focus(), 30);
   };
 
-  // --- Apply Portal Filtering & Unlimited Pin Stacking on #pane-side ---
-  const applyPortalFilterToChatList = () => {
+  // --- Downloads & Local Vault Quick Popover ---
+  const renderDlVaultPopover = () => {
+    if (!dlVaultPopoverEl) return;
+    dlVaultPopoverEl.textContent = '';
+
+    const head = document.createElement('div');
+    head.className = 'wad-pm-head';
+    head.textContent = 'Unduhan & Brankas Lokal';
+    const cx = document.createElement('button');
+    cx.type = 'button';
+    cx.className = 'wad-del';
+    cx.textContent = '×';
+    cx.addEventListener('click', closeDlPopover);
+    head.appendChild(cx);
+
+    const secDl = document.createElement('div');
+    secDl.className = 'wad-dlp-sec';
+    const dlT = document.createElement('div');
+    dlT.className = 'wad-dlp-title';
+    dlT.textContent = 'Lokasi Penyimpanan Unduhan';
+    const dlPath = document.createElement('div');
+    dlPath.className = 'wad-dlp-path';
+    dlPath.textContent = state.downloadDir || 'Downloads\\WhatsApp';
+
+    const dlBtns = document.createElement('div');
+    dlBtns.className = 'wad-dlp-actions';
+    const pickBtn = document.createElement('button');
+    pickBtn.type = 'button';
+    pickBtn.className = 'wad-btn primary';
+    pickBtn.textContent = 'Pilih Folder…';
+    pickBtn.addEventListener('click', () => {
+      closeDlPopover();
+      sendIpc('pick_download_dir');
+    });
+    const openDlBtn = document.createElement('button');
+    openDlBtn.type = 'button';
+    openDlBtn.className = 'wad-btn';
+    openDlBtn.textContent = 'Buka Folder';
+    openDlBtn.addEventListener('click', () => sendIpc('open_downloads'));
+    const resetDlBtn = document.createElement('button');
+    resetDlBtn.type = 'button';
+    resetDlBtn.className = 'wad-btn';
+    resetDlBtn.textContent = 'Default';
+    resetDlBtn.addEventListener('click', () => sendIpc('reset_download_dir'));
+    dlBtns.append(pickBtn, openDlBtn, resetDlBtn);
+
+    const askRow = document.createElement('div');
+    askRow.className = 'wad-dlp-row';
+    const askLbl = document.createElement('span');
+    askLbl.textContent = 'Tanya lokasi setiap unduh (Save As)';
+    const askBtn = document.createElement('button');
+    askBtn.type = 'button';
+    askBtn.className = state.downloadAsk ? 'wad-fchip active' : 'wad-fchip';
+    askBtn.textContent = state.downloadAsk ? 'ON' : 'OFF';
+    askBtn.addEventListener('click', () => sendIpc('toggle_download_ask'));
+    askRow.append(askLbl, askBtn);
+
+    const orgRow = document.createElement('div');
+    orgRow.className = 'wad-dlp-row';
+    const orgLbl = document.createElement('span');
+    orgLbl.textContent = 'Auto-rapi per Categorize & Nama Chat';
+    const orgBtn = document.createElement('button');
+    orgBtn.type = 'button';
+    orgBtn.className = state.downloadOrganize ? 'wad-fchip active' : 'wad-fchip';
+    orgBtn.textContent = state.downloadOrganize ? 'ON' : 'OFF';
+    orgBtn.addEventListener('click', () => sendIpc('toggle_download_organize'));
+    orgRow.append(orgLbl, orgBtn);
+
+    secDl.append(dlT, dlPath, dlBtns, askRow, orgRow);
+
+    const secVault = document.createElement('div');
+    secVault.className = 'wad-dlp-sec';
+    const vTitle = document.createElement('div');
+    vTitle.className = 'wad-dlp-title';
+    vTitle.textContent = `🔒 Brankas Akun: ${state.vaultAccount}`;
+    const vSub = document.createElement('div');
+    vSub.className = 'wad-dlp-sub';
+    vSub.textContent = `Tersimpan lokal: ${state.vaultMessages} pesan & ${state.vaultFiles} file terindeks. Jika terjadi logout lalu login ulang di nomor yang sama, seluruh Categorize, riwayat Cari Pintar, dan file unduhan tetap utuh.`;
+    const vBtns = document.createElement('div');
+    vBtns.className = 'wad-dlp-actions';
+    const openVaultBtn = document.createElement('button');
+    openVaultBtn.type = 'button';
+    openVaultBtn.className = 'wad-btn';
+    openVaultBtn.textContent = 'Buka Folder Brankas';
+    openVaultBtn.addEventListener('click', () => sendIpc('open_vault_dir'));
+    vBtns.appendChild(openVaultBtn);
+    secVault.append(vTitle, vSub, vBtns);
+
+    dlVaultPopoverEl.append(head, secDl, secVault);
+  };
+
+  const toggleDlPopover = () => {
+    ensureUi();
+    if (!dlVaultPopoverEl) return;
+    closeSmartSearch();
+    if (dlVaultPopoverEl.classList.contains('open')) {
+      closeDlPopover();
+    } else {
+      renderDlVaultPopover();
+      dlVaultPopoverEl.classList.add('open');
+    }
+  };
+
+  // --- Apply Categorize Filtering & Unlimited Pin Stacking on #pane-side ---
+  const applyCategorizeFilter = () => {
     const rows = getChatRows();
     if (rows.length === 0) return;
 
-    const seenTitles = new Set(detectedChats);
-    const activePortal = state.portals.find((p) => p.id === activePortalId) || null;
-    const unreadByPortal = new Map();
-    state.portals.forEach((p) => unreadByPortal.set(p.id, 0));
+    const activeCat = state.portals.find((p) => p.id === activeCatId) || null;
+    const unreadByCat = new Map();
+    state.portals.forEach((p) => unreadByCat.set(p.id, 0));
 
     const matchedRows = [];
+    const seenMap = new Map();
+    detectedChats.forEach((c) => seenMap.set(c.title.toLowerCase(), c));
 
     rows.forEach((row) => {
       const info = extractRowInfo(row);
       if (info.title) {
-        seenTitles.add(info.title);
+        seenMap.set(info.title.toLowerCase(), {
+          title: info.title,
+          isGroup: info.isGroup,
+          community: info.community,
+        });
       }
 
-      // Attach a subtle native hover tag button so user can assign chat to any portal in 1 click.
       if (info.title && !row.querySelector('.wad-row-portal-btn')) {
         if (getComputedStyle(row).position === 'static') {
           row.style.position = 'relative';
@@ -1198,27 +1571,27 @@
         const tagBtn = document.createElement('button');
         tagBtn.type = 'button';
         tagBtn.className = 'wad-row-portal-btn';
-        tagBtn.title = 'Masukkan ke Portal / Pin di Portal';
+        tagBtn.title = 'Masukkan ke Categorize / Pin di Categorize';
         tagBtn.textContent = '⊞';
         tagBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           ev.preventDefault();
+          const cur = extractRowInfo(row);
           const r = tagBtn.getBoundingClientRect();
-          openChatAssignMenu(info.title, r.right - 180, r.bottom + 4);
+          openChatAssignMenu(cur.title || info.title, cur.community, r.right - 190, r.bottom + 4);
         });
         row.appendChild(tagBtn);
       }
 
       if (info.title && info.unread > 0) {
         state.portals.forEach((p) => {
-          if (portalMatchesChat(p, info.title)) {
-            unreadByPortal.set(p.id, (unreadByPortal.get(p.id) || 0) + 1);
+          if (catMatchesChat(p, info.title, info.community)) {
+            unreadByCat.set(p.id, (unreadByCat.get(p.id) || 0) + 1);
           }
         });
       }
 
-      // Restore original WhatsApp virtualization transform when back to "Semua"
-      if (!activePortal) {
+      if (!activeCat) {
         row.classList.remove('wad-row-hidden');
         if (row.dataset.wadOrigTransform !== undefined) {
           row.style.transform = row.dataset.wadOrigTransform;
@@ -1233,10 +1606,10 @@
         row.dataset.wadOrigTransform = row.style.transform || '';
       }
 
-      const matches = info.title && portalMatchesChat(activePortal, info.title);
+      const matches = info.title && catMatchesChat(activeCat, info.title, info.community);
       if (matches) {
         row.classList.remove('wad-row-hidden');
-        const pinned = portalIsPinned(activePortal, info.title);
+        const pinned = catIsPinned(activeCat, info.title);
         matchedRows.push({ row, pinned, origY: parseTransformY(row.dataset.wadOrigTransform) });
         let pinDot = row.querySelector('.wad-chat-pin-dot');
         if (pinned && !pinDot) {
@@ -1253,10 +1626,9 @@
       }
     });
 
-    detectedChats = Array.from(seenTitles).slice(0, 200);
+    detectedChats = Array.from(seenMap.values()).slice(0, 260);
 
-    // Restack matched rows cleanly with Pinned chats on top and zero empty gaps.
-    if (activePortal && matchedRows.length > 0) {
+    if (activeCat && matchedRows.length > 0) {
       matchedRows.sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         return a.origY - b.origY;
@@ -1267,11 +1639,10 @@
       });
     }
 
-    // Update live unread badge numbers on portal pills without rebuilding the DOM.
-    if (portalBarEl) {
-      portalBarEl.querySelectorAll('[data-wad-pid]').forEach((btn) => {
+    if (catBarEl) {
+      catBarEl.querySelectorAll('[data-wad-pid]').forEach((btn) => {
         const pid = btn.getAttribute('data-wad-pid');
-        const count = unreadByPortal.get(pid) || 0;
+        const count = unreadByCat.get(pid) || 0;
         let badge = btn.querySelector('.wad-ptab-badge');
         if (count > 0) {
           if (!badge) {
@@ -1292,117 +1663,169 @@
     return m ? parseFloat(m[1]) : 0;
   };
 
-  const renderPortalBar = () => {
-    if (!portalBarEl) return;
-    if (activePortalId && !state.portals.some((p) => p.id === activePortalId)) {
-      activePortalId = '';
+  const renderCategorizeBar = () => {
+    if (!catBarEl || !catToolsEl) return;
+    if (activeCatId && !state.portals.some((p) => p.id === activeCatId)) {
+      activeCatId = '';
     }
-    portalBarEl.textContent = '';
+    catBarEl.textContent = '';
 
     const allBtn = document.createElement('button');
     allBtn.type = 'button';
-    allBtn.className = activePortalId === '' ? 'wad-ptab active' : 'wad-ptab';
+    allBtn.className = activeCatId === '' ? 'wad-ptab active' : 'wad-ptab';
     allBtn.textContent = 'Semua';
     allBtn.title = 'Tampilkan semua chat (Alt+1)';
     allBtn.addEventListener('click', () => {
-      activePortalId = '';
-      renderPortalBar();
-      applyPortalFilterToChatList();
+      activeCatId = '';
+      renderCategorizeBar();
+      applyCategorizeFilter();
     });
-    portalBarEl.appendChild(allBtn);
+    catBarEl.appendChild(allBtn);
 
-    state.portals.forEach((portal, idx) => {
+    state.portals.forEach((cat, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = activePortalId === portal.id ? 'wad-ptab active' : 'wad-ptab';
-      btn.setAttribute('data-wad-pid', portal.id);
-      btn.title = `Portal ${portal.name} (Alt+${idx + 2}) · Klik kanan untuk opsi`;
-      btn.textContent = portal.muted ? `🔕 ${portal.name}` : portal.name;
+      btn.className =
+        activeCatId === cat.id
+          ? 'wad-ptab active'
+          : cat.muted
+            ? 'wad-ptab muted-pill'
+            : 'wad-ptab';
+      btn.setAttribute('data-wad-pid', cat.id);
+      btn.title = `Categorize ${cat.name} (Alt+${idx + 2}) · Klik kanan untuk opsi`;
+      btn.textContent = cat.muted ? `🔕 ${cat.name}` : cat.name;
       btn.addEventListener('click', () => {
-        activePortalId = portal.id;
-        renderPortalBar();
-        applyPortalFilterToChatList();
+        activeCatId = cat.id;
+        renderCategorizeBar();
+        applyCategorizeFilter();
       });
       btn.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         openCtxMenu(ev.clientX, ev.clientY, [
           {
-            label: 'Kelola Chat, Aturan & Pin…',
-            run: () => openPortalModal(portal, null),
+            label: 'Pilih Grup, Aturan & Pin…',
+            run: () => openCategorizeModal(cat, null),
           },
           {
-            label: 'Rak File Portal (PDF/Excel/Foto)',
-            run: () => openQuickFileShelf(portal.id),
+            label: 'Rak File Categorize (PDF/Excel/Foto)',
+            run: () => openQuickFileShelf(cat.id),
           },
           {
             label: 'Lompat ke Belum Dibaca',
             right: 'Alt+U',
             run: () => {
-              activePortalId = portal.id;
-              renderPortalBar();
-              applyPortalFilterToChatList();
-              jumpToNextUnreadInActivePortal();
+              activeCatId = cat.id;
+              renderCategorizeBar();
+              applyCategorizeFilter();
+              jumpToNextUnreadInActiveCat();
             },
           },
           {
-            label: portal.muted ? 'Aktifkan Notifikasi Portal' : 'Senyapkan Notifikasi Portal',
-            run: () => sendIpc(`portal_toggle_mute:${portal.id}`),
+            label: cat.muted ? 'Aktifkan Notifikasi Categorize' : 'Senyapkan Notifikasi Categorize',
+            run: () => sendIpc(`portal_toggle_mute:${cat.id}`),
           },
           { sep: true },
           {
-            label: 'Hapus Portal',
+            label: 'Hapus Categorize',
             danger: true,
-            run: () => sendIpc(`portal_delete:${portal.id}`),
+            run: () => sendIpc(`portal_delete:${cat.id}`),
           },
         ]);
       });
-      portalBarEl.appendChild(btn);
+      catBarEl.appendChild(btn);
     });
-
-    if (activePortalId) {
-      const activeP = state.portals.find((p) => p.id === activePortalId);
-      if (activeP) {
-        const shelfBtn = document.createElement('button');
-        shelfBtn.type = 'button';
-        shelfBtn.className = 'wad-ptab-icon';
-        shelfBtn.title = `Rak File Portal: ${activeP.name}`;
-        shelfBtn.textContent = '📁';
-        shelfBtn.addEventListener('click', () => openQuickFileShelf(activeP.id));
-        portalBarEl.appendChild(shelfBtn);
-
-        const editBtn = document.createElement('button');
-        editBtn.type = 'button';
-        editBtn.className = 'wad-ptab-icon';
-        editBtn.title = `Kelola chat & pin di ${activeP.name}`;
-        editBtn.textContent = '✎';
-        editBtn.addEventListener('click', () => openPortalModal(activeP, null));
-        portalBarEl.appendChild(editBtn);
-      }
-    }
 
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
     addBtn.className = 'wad-ptab wad-ptab-add';
-    addBtn.textContent = '+ Portal';
-    addBtn.title = 'Buat portal grup baru (Kerja, Kampus, dll.)';
-    addBtn.addEventListener('click', () => openPortalModal(null, null));
-    portalBarEl.appendChild(addBtn);
+    addBtn.textContent = '+ Categorize';
+    addBtn.title = 'Buat Categorize baru & langsung pilih grup/chat';
+    addBtn.addEventListener('click', () => openCategorizeModal(null, null));
+    catBarEl.appendChild(addBtn);
 
-    applyPortalFilterToChatList();
+    // Row 2: Slim 1-click native action strip exposing all smart tools visibly without clutter
+    catToolsEl.textContent = '';
+    const activeCat = state.portals.find((p) => p.id === activeCatId) || null;
+
+    const smartChip = document.createElement('button');
+    smartChip.type = 'button';
+    smartChip.className = smartState.open ? 'wad-tool-chip active' : 'wad-tool-chip';
+    smartChip.title = 'Cari Pintar: Jenis File, Rentang Tanggal, Grup/Personal, Categorize (Ctrl+Shift+F)';
+    smartChip.textContent = '🔍 Cari Pintar';
+    smartChip.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (smartState.open) closeSmartSearch();
+      else openSmartSearch({ portalId: activeCatId });
+    });
+    catToolsEl.appendChild(smartChip);
+
+    const shelfChip = document.createElement('button');
+    shelfChip.type = 'button';
+    shelfChip.className = 'wad-tool-chip';
+    shelfChip.title = activeCat
+      ? `Quick File Shelf: seluruh dokumen & foto di ${activeCat.name}`
+      : 'Quick File Shelf: seluruh dokumen & foto tersimpan';
+    shelfChip.textContent = activeCat ? `📁 File ${activeCat.name}` : '📁 Rak File';
+    shelfChip.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openQuickFileShelf(activeCatId);
+    });
+    catToolsEl.appendChild(shelfChip);
+
+    const unreadChip = document.createElement('button');
+    unreadChip.type = 'button';
+    unreadChip.className = 'wad-tool-chip';
+    unreadChip.title = 'Lompat cepat ke chat belum dibaca di Categorize aktif (Alt+U)';
+    unreadChip.textContent = '↓ Unread';
+    unreadChip.addEventListener('click', () => jumpToNextUnreadInActiveCat());
+    catToolsEl.appendChild(unreadChip);
+
+    if (activeCat) {
+      const muteChip = document.createElement('button');
+      muteChip.type = 'button';
+      muteChip.className = activeCat.muted ? 'wad-tool-chip muted-on' : 'wad-tool-chip';
+      muteChip.title = activeCat.muted
+        ? `Notifikasi ${activeCat.name} sedang disenyapkan — klik untuk aktifkan`
+        : `Senyapkan notifikasi semua chat di ${activeCat.name}`;
+      muteChip.textContent = activeCat.muted ? '🔕 Senyap' : '🔔 Mute';
+      muteChip.addEventListener('click', () => sendIpc(`portal_toggle_mute:${activeCat.id}`));
+      catToolsEl.appendChild(muteChip);
+
+      const editChip = document.createElement('button');
+      editChip.type = 'button';
+      editChip.className = 'wad-tool-chip';
+      editChip.title = `Pilih grup & Pin tanpa batas di ${activeCat.name}`;
+      editChip.textContent = '📌 Kelola';
+      editChip.addEventListener('click', () => openCategorizeModal(activeCat, null));
+      catToolsEl.appendChild(editChip);
+    }
+
+    const dlChip = document.createElement('button');
+    dlChip.type = 'button';
+    dlChip.className = 'wad-tool-chip';
+    dlChip.title = 'Atur folder unduhan (Default / Save As / Auto-Rapi) & status Brankas Lokal';
+    dlChip.textContent = '⚙ Unduhan';
+    dlChip.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleDlPopover();
+    });
+    catToolsEl.appendChild(dlChip);
+
+    applyCategorizeFilter();
   };
 
-  const jumpToNextUnreadInActivePortal = () => {
-    const activePortal = state.portals.find((p) => p.id === activePortalId) || null;
+  const jumpToNextUnreadInActiveCat = () => {
+    const activeCat = state.portals.find((p) => p.id === activeCatId) || null;
     const rows = getChatRows().filter((row) => {
       const info = extractRowInfo(row);
       if (!info.title || info.unread <= 0) return false;
-      return !activePortal || portalMatchesChat(activePortal, info.title);
+      return !activeCat || catMatchesChat(activeCat, info.title, info.community);
     });
     if (rows.length === 0) {
       showToast(
-        activePortal
-          ? `Semua chat di portal "${activePortal.name}" sudah dibaca`
+        activeCat
+          ? `Semua chat di Categorize "${activeCat.name}" sudah dibaca`
           : 'Tidak ada chat belum dibaca'
       );
       return;
@@ -1415,17 +1838,16 @@
     clickable.click();
   };
 
-  // --- Jump to a Chat by Name cleanly using WhatsApp's native list or search ---
   const jumpToChatByName = (chatName) => {
     const targetLow = String(chatName || '').trim().toLowerCase();
     if (!targetLow) return;
     const rows = getChatRows();
     const direct = rows.find((r) => extractRowInfo(r).title.toLowerCase() === targetLow);
     if (direct) {
-      if (activePortalId) {
-        activePortalId = '';
-        renderPortalBar();
-        applyPortalFilterToChatList();
+      if (activeCatId) {
+        activeCatId = '';
+        renderCategorizeBar();
+        applyCategorizeFilter();
       }
       direct.scrollIntoView({ block: 'center' });
       const clickEl = direct.querySelector('[role="gridcell"]') || direct;
@@ -1433,19 +1855,23 @@
       clickEl.click();
       return;
     }
-    // Fallback: populate WhatsApp's native search bar so user sees the chat immediately.
-    const waSearch = document.querySelector('#side div[contenteditable="true"][role="textbox"]');
+    const waSearch = findWaSearchInput();
     if (waSearch) {
       waSearch.focus();
       try {
-        document.execCommand('selectAll', false);
-        document.execCommand('insertText', false, chatName);
+        if (waSearch.tagName === 'INPUT') {
+          waSearch.value = chatName;
+          waSearch.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          document.execCommand('selectAll', false);
+          document.execCommand('insertText', false, chatName);
+        }
       } catch (_) {}
       showToast(`Mencari chat "${chatName}" di WhatsApp...`);
     }
   };
 
-  // --- Smart Search Panel (Native Popover under WhatsApp Search Bar) ---
+  // --- Smart Search Panel ---
   const triggerSmartSearch = () => {
     const payload = [
       cleanField(smartState.text),
@@ -1505,25 +1931,26 @@
     smartPanelEl.querySelectorAll('[data-wad-scope]').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-wad-scope') === smartState.scope);
     });
-    if (smartPortalSelectEl) {
+    if (smartCatSelectEl) {
       const prev = smartState.portalId;
-      smartPortalSelectEl.textContent = '';
+      smartCatSelectEl.textContent = '';
       const anyOpt = document.createElement('option');
       anyOpt.value = '';
-      anyOpt.textContent = 'Semua Portal';
-      smartPortalSelectEl.appendChild(anyOpt);
+      anyOpt.textContent = 'Semua Categorize';
+      smartCatSelectEl.appendChild(anyOpt);
       state.portals.forEach((p) => {
         const opt = document.createElement('option');
         opt.value = p.id;
-        opt.textContent = `Portal: ${p.name}`;
-        smartPortalSelectEl.appendChild(opt);
+        opt.textContent = `Categorize: ${p.name}`;
+        smartCatSelectEl.appendChild(opt);
       });
-      smartPortalSelectEl.value = prev;
+      smartCatSelectEl.value = prev;
     }
   };
 
   const openSmartSearch = (opts) => {
     ensureUi();
+    closeDlPopover();
     if (!smartPanelEl) return;
     if (opts) {
       if (opts.kind !== undefined) smartState.kind = opts.kind;
@@ -1533,11 +1960,13 @@
     smartState.open = true;
     smartPanelEl.classList.add('open');
     if (smartBtnEl) smartBtnEl.classList.add('active');
+    renderCategorizeBar();
     refreshSmartFilterHighlights();
+    passiveVaultScan();
     triggerSmartSearch();
     if (smartInputEl) {
       smartInputEl.value = smartState.text;
-      setTimeout(() => smartInputEl.focus(), 20);
+      setTimeout(() => smartInputEl.focus(), 25);
     }
   };
 
@@ -1545,9 +1974,10 @@
     smartState.open = false;
     if (smartPanelEl) smartPanelEl.classList.remove('open');
     if (smartBtnEl) smartBtnEl.classList.remove('active');
+    renderCategorizeBar();
   };
 
-  const openQuickFileShelf = (portalId) => {
+  const openQuickFileShelf = (catId) => {
     smartState.text = '';
     smartState.sender = '';
     smartState.scope = 'all';
@@ -1555,7 +1985,7 @@
     smartState.dateFrom = '';
     smartState.dateTo = '';
     if (smartSenderInputEl) smartSenderInputEl.value = '';
-    openSmartSearch({ kind: 'files', portalId });
+    openSmartSearch({ kind: 'files', portalId: catId || '' });
   };
 
   const renderSmartSearchResult = (resp) => {
@@ -1564,7 +1994,7 @@
     (resp.chips || []).forEach((chip) => {
       const sp = document.createElement('span');
       sp.className = 'wad-sp-chip';
-      sp.textContent = chip;
+      sp.textContent = chip.replace('Portal:', 'Categorize:');
       smartChipsEl.appendChild(sp);
     });
 
@@ -1575,14 +2005,10 @@
     const dlLink = document.createElement('button');
     dlLink.type = 'button';
     dlLink.className = 'wad-mini-btn';
-    dlLink.textContent = '⚙ Folder Unduhan';
-    dlLink.addEventListener('click', () => {
-      closeSmartSearch();
-      openPalette();
-      if (searchInput) {
-        searchInput.value = 'unduhan';
-        renderList();
-      }
+    dlLink.textContent = '⚙ Unduhan & Brankas';
+    dlLink.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleDlPopover();
     });
     smartFooterEl.appendChild(leftInfo);
     smartFooterEl.appendChild(dlLink);
@@ -1595,7 +2021,7 @@
       empty.style.padding = '22px 12px';
       empty.style.textAlign = 'center';
       empty.textContent =
-        'Belum ada hasil cocok di Brankas Lokal. Chat & file yang kamu buka atau unduh akan otomatis terindeks aman di nomor ini.';
+        'Belum ada hasil cocok untuk filter ini. Buka chat atau unduh file agar terindeks otomatis ke Brankas Lokal nomor kamu.';
       smartListEl.appendChild(empty);
       return;
     }
@@ -1688,60 +2114,97 @@
     });
   };
 
-  // --- Mount Native Portal Strip & Smart Search Trigger Inside WhatsApp #side ---
+  // --- Resilient Search Bar Finder & Native Sidebar Mount ---
+  const findWaSearchInput = () => {
+    const side = document.getElementById('side');
+    if (!side) return null;
+    return (
+      side.querySelector('input[aria-label*="Cari"], input[aria-label*="Search"]') ||
+      side.querySelector('input[placeholder*="Cari"], input[placeholder*="Search"]') ||
+      side.querySelector('[role="textbox"][aria-label*="Cari"], [role="textbox"][aria-label*="Search"]') ||
+      side.querySelector('[data-tab="3"]') ||
+      side.querySelector('input[type="text"]') ||
+      side.querySelector('div[contenteditable="true"]')
+    );
+  };
+
   const mountNativeSidebarHooks = () => {
     const side = document.getElementById('side');
     const pane = document.getElementById('pane-side');
     if (!side || !pane) return;
 
-    if (!portalBarEl || !portalBarEl.isConnected) {
-      portalBarEl = document.createElement('div');
-      portalBarEl.id = 'wad-portal-bar';
-      portalBarEl.addEventListener(
+    if (!catWrapEl || !catWrapEl.isConnected) {
+      catWrapEl = document.createElement('div');
+      catWrapEl.id = 'wad-cat-wrap';
+
+      catBarEl = document.createElement('div');
+      catBarEl.id = 'wad-portal-bar';
+      catBarEl.addEventListener(
         'wheel',
         (ev) => {
           if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
-            portalBarEl.scrollLeft += ev.deltaY;
+            catBarEl.scrollLeft += ev.deltaY;
           }
         },
         { passive: true }
       );
-      pane.parentNode.insertBefore(portalBarEl, pane);
-      renderPortalBar();
+
+      catToolsEl = document.createElement('div');
+      catToolsEl.id = 'wad-cat-tools';
+
+      catWrapEl.appendChild(catBarEl);
+      catWrapEl.appendChild(catToolsEl);
+      pane.parentNode.insertBefore(catWrapEl, pane);
+      renderCategorizeBar();
     }
 
     if (!smartBtnEl || !smartBtnEl.isConnected) {
-      const searchTextbox = side.querySelector('div[contenteditable="true"][role="textbox"]');
-      const searchWrapper = searchTextbox ? searchTextbox.closest('div[tabindex]') || searchTextbox.parentElement : null;
-      const barHost = searchWrapper && searchWrapper.parentElement ? searchWrapper.parentElement : null;
-      if (barHost) {
-        smartBtnEl = document.createElement('button');
-        smartBtnEl.id = 'wad-smart-btn';
-        smartBtnEl.type = 'button';
-        smartBtnEl.title = 'Cari Pintar (Jenis file, tanggal, grup/personal, portal) · Ctrl+Shift+F';
-        smartBtnEl.innerHTML =
-          '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="currentColor"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2" fill="currentColor"/></svg><span>Pintar</span>';
-        smartBtnEl.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          ev.preventDefault();
-          if (smartState.open) {
-            closeSmartSearch();
-          } else {
-            openSmartSearch();
+      const searchIn = findWaSearchInput();
+      if (searchIn) {
+        // Walk up to the rounded pill container around the search input.
+        let host = searchIn.parentElement;
+        while (host && host !== side) {
+          const r = host.getBoundingClientRect();
+          if (r.width >= 180 && r.height >= 30 && r.height <= 56) break;
+          host = host.parentElement;
+        }
+        if (host && host !== side) {
+          if (getComputedStyle(host).position === 'static') {
+            host.style.position = 'relative';
           }
-        });
-        barHost.appendChild(smartBtnEl);
+          smartBtnEl = document.createElement('button');
+          smartBtnEl.id = 'wad-smart-btn';
+          smartBtnEl.type = 'button';
+          smartBtnEl.title = 'Cari Pintar (Jenis file, tanggal, grup/personal, Categorize) · Ctrl+Shift+F';
+          smartBtnEl.innerHTML =
+            '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="currentColor"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2" fill="currentColor"/></svg><span>Pintar</span>';
+          smartBtnEl.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            if (smartState.open) closeSmartSearch();
+            else openSmartSearch({ portalId: activeCatId });
+          });
+          host.appendChild(smartBtnEl);
+        }
       }
     }
   };
 
-  // --- Passive Account Detector, Active Chat Tracker & Local Vault Indexer ---
+  // --- Passive Account Detector (localStorage + self-chat fallback), Active Chat & Vault Indexer ---
   const detectAccountAndActiveChat = () => {
     try {
-      const rawWid =
+      let rawWid =
         window.localStorage.getItem('last-wid-md') ||
         window.localStorage.getItem('last-wid') ||
         '';
+      if (!rawWid) {
+        const selfChat = detectedChats.find(
+          (c) => /\((anda|you)\)\s*$/i.test(c.title) && /\d{7,}/.test(c.title.replace(/\D/g, ''))
+        );
+        if (selfChat) {
+          rawWid = selfChat.title.replace(/\D/g, '');
+        }
+      }
       if (rawWid && rawWid !== lastBoundAccount) {
         lastBoundAccount = rawWid;
         sendIpc(`set_account:${cleanField(rawWid)}`);
@@ -1771,7 +2234,6 @@
   };
 
   const parsePrePlainDate = (pre) => {
-    // Handles formats like "[22:15, 08/12/2026] Devira: " or "[10:05 AM, 12/8/2026] Budi: "
     const m = String(pre || '').match(/\[([^\]]+)\]\s*([^:]+):/);
     if (!m) return null;
     const stamp = m[1];
@@ -1781,10 +2243,9 @@
     const dateM = stamp.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
     let dateYmd = '';
     if (dateM) {
-      let a = parseInt(dateM[1], 10);
-      let b = parseInt(dateM[2], 10);
+      const a = parseInt(dateM[1], 10);
+      const b = parseInt(dateM[2], 10);
       const y = dateM[3];
-      // Indonesian locale defaults to DD/MM/YYYY; flip only when second field > 12.
       let day = a;
       let month = b;
       if (b > 12 && a <= 12) {
@@ -1808,12 +2269,63 @@
     const batch = [];
     const today = localTodayYmd();
 
-    // 1. Index open chat messages (read-only, respects view-once media)
+    // 1. Seed index from visible #pane-side chat list previews so Smart Search works immediately.
+    const rows = getChatRows();
+    for (const row of rows) {
+      if (batch.length >= 30) break;
+      const info = extractRowInfo(row);
+      if (!info.title || !info.preview) continue;
+      const lower = info.preview.toLowerCase();
+      if (lower.includes('sekali lihat') || lower.includes('view once')) continue;
+
+      let sender = info.title;
+      let body = info.preview;
+      const colonIdx = info.preview.indexOf(':');
+      if (info.isGroup && colonIdx > 0 && colonIdx < 36) {
+        sender = info.preview.slice(0, colonIdx).trim();
+        body = info.preview.slice(colonIdx + 1).trim();
+      }
+      const fileM = body.match(
+        /[^\n\r]{1,120}\.(pdf|xlsx|xls|csv|docx|doc|pptx|ppt|zip|rar|mp4|mp3|ogg|jpg|jpeg|png|webp)\b/i
+      );
+      const fileName = fileM ? fileM[0].trim() : '';
+      let explicitKind = '';
+      if (!fileName) {
+        if (row.querySelector('[data-icon*="status-image"], [data-icon*="media-image"]') || lower.includes('foto')) {
+          explicitKind = 'image';
+        } else if (row.querySelector('[data-icon*="status-ptt"], [data-icon*="audio"]') || lower.includes('pesan suara')) {
+          explicitKind = 'voice';
+        } else if (row.querySelector('[data-icon*="status-video"]') || lower.includes('video')) {
+          explicitKind = 'video';
+        } else if (row.querySelector('[data-icon*="status-document"]')) {
+          explicitKind = 'file';
+        }
+      }
+
+      const key = `row|${info.title}|${sender}|${info.timeHm}|${fileName}|${body.slice(0, 44)}`;
+      if (ingestedKeys.has(key)) continue;
+      ingestedKeys.add(key);
+
+      batch.push(
+        [
+          cleanField(info.title),
+          info.isGroup ? '1' : '0',
+          cleanField(sender),
+          today,
+          info.timeHm,
+          explicitKind,
+          cleanField(fileName),
+          cleanField(body).slice(0, 320),
+        ].join('\t')
+      );
+    }
+
+    // 2. Index open chat message bubbles with exact sender, date, time, and attachments.
     const main = document.getElementById('main');
     if (main && lastActiveChat) {
       const bubbles = main.querySelectorAll('[data-pre-plain-text]');
       for (const el of bubbles) {
-        if (batch.length >= 40) break;
+        if (batch.length >= 60) break;
         const rawText = (el.innerText || '').trim();
         const lower = rawText.toLowerCase();
         if (!rawText || lower.includes('sekali lihat') || lower.includes('view once')) continue;
@@ -1835,7 +2347,7 @@
           else if (el.querySelector('video, span[data-icon="media-play"]')) explicitKind = 'video';
         }
 
-        const key = `${lastActiveChat}|${sender}|${dateYmd}|${timeHm}|${fileName}|${rawText.slice(0, 48)}`;
+        const key = `msg|${lastActiveChat}|${sender}|${dateYmd}|${timeHm}|${fileName}|${rawText.slice(0, 48)}`;
         if (ingestedKeys.has(key)) continue;
         ingestedKeys.add(key);
 
@@ -1902,7 +2414,7 @@
 
     const actions = [
       {
-        title: 'Cari Pintar (File, Tanggal, Grup/Personal, Portal)',
+        title: 'Cari Pintar (File, Tanggal, Grup/Personal, Categorize)',
         sub: `Brankas ${state.vaultAccount} · ${state.vaultMessages} pesan & ${state.vaultFiles} file terindeks lokal`,
         kbd: 'Ctrl+Shift+F',
         run: () => {
@@ -1911,20 +2423,20 @@
         },
       },
       {
-        title: '+ Buat Portal Grup & Chat Baru',
-        sub: 'Kelompokkan grup Kerja, Kampus, Proyek ke satu portal rapi',
+        title: '+ Buat Categorize & Pilih Grup / Chat',
+        sub: 'Kelompokkan grup Kerja, Kampus, Proyek ke satu tab rapi',
         run: () => {
           closePalette();
-          openPortalModal(null, null);
+          openCategorizeModal(null, null);
         },
       },
       {
-        title: 'Lompat ke Chat Belum Dibaca di Portal Aktif',
-        sub: 'Pindah satu per satu ke chat unread tanpa tercampur portal lain',
+        title: 'Lompat ke Chat Belum Dibaca di Categorize Aktif',
+        sub: 'Pindah satu per satu ke chat unread tanpa tercampur grup lain',
         kbd: 'Alt+U',
         run: () => {
           closePalette();
-          jumpToNextUnreadInActivePortal();
+          jumpToNextUnreadInActiveCat();
         },
       },
       {
@@ -1943,8 +2455,8 @@
         run: () => sendIpc('toggle_download_ask'),
       },
       {
-        title: 'Unduhan: Auto-Rapi Folder per Portal & Chat',
-        sub: 'Simpan otomatis ke <Folder>\\<Portal>\\<Nama Chat>\\file',
+        title: 'Unduhan: Auto-Rapi Folder per Categorize & Chat',
+        sub: 'Simpan otomatis ke <Folder>\\<Categorize>\\<Nama Chat>\\file',
         pill: state.downloadOrganize ? 'ON' : 'OFF',
         pillOn: state.downloadOrganize,
         run: () => sendIpc('toggle_download_organize'),
@@ -1955,6 +2467,14 @@
         run: () => {
           closePalette();
           sendIpc('open_downloads');
+        },
+      },
+      {
+        title: 'Buka Folder Brankas Lokal Akun Ini',
+        sub: `Data Categorize & arsip nomor ${state.vaultAccount}`,
+        run: () => {
+          closePalette();
+          sendIpc('open_vault_dir');
         },
       },
       {
@@ -2180,6 +2700,7 @@
     ensureUi();
     if (!overlay || !searchInput) return;
     closeSmartSearch();
+    closeDlPopover();
     closeAddSnippetForm();
     overlay.classList.add('open');
     searchInput.value = '';
@@ -2228,7 +2749,6 @@
     const filters = document.createElement('div');
     filters.className = 'wad-sp-filters';
 
-    // Row 1: File Kinds
     const kindRow = document.createElement('div');
     kindRow.className = 'wad-sp-row';
     [
@@ -2256,7 +2776,6 @@
       kindRow.appendChild(b);
     });
 
-    // Row 2: Date Presets
     const datePresetRow = document.createElement('div');
     datePresetRow.className = 'wad-sp-row';
     [
@@ -2292,7 +2811,6 @@
     smartDateToEl.addEventListener('change', onDateChange);
     smartDateRowEl.append('Dari', smartDateFromEl, 's/d', smartDateToEl);
 
-    // Row 3: Scope + Portal + Sender
     const scopeRow = document.createElement('div');
     scopeRow.className = 'wad-sp-row';
     [
@@ -2313,13 +2831,13 @@
       scopeRow.appendChild(b);
     });
 
-    smartPortalSelectEl = document.createElement('select');
-    smartPortalSelectEl.className = 'wad-sp-select';
-    smartPortalSelectEl.addEventListener('change', () => {
-      smartState.portalId = smartPortalSelectEl.value;
+    smartCatSelectEl = document.createElement('select');
+    smartCatSelectEl.className = 'wad-sp-select';
+    smartCatSelectEl.addEventListener('change', () => {
+      smartState.portalId = smartCatSelectEl.value;
       triggerSmartSearch();
     });
-    scopeRow.appendChild(smartPortalSelectEl);
+    scopeRow.appendChild(smartCatSelectEl);
 
     smartSenderInputEl = document.createElement('input');
     smartSenderInputEl.type = 'text';
@@ -2376,7 +2894,7 @@
     searchInput = document.createElement('input');
     searchInput.id = 'wad-search';
     searchInput.type = 'text';
-    searchInput.placeholder = 'Ketik perintah, unduhan, portal, template, atau nomor HP (08xx / +62...)';
+    searchInput.placeholder = 'Ketik perintah, unduhan, categorize, template, atau nomor HP (08xx / +62...)';
     searchInput.addEventListener('input', () => {
       activeIndex = 0;
       renderList();
@@ -2461,7 +2979,7 @@
 
     const foot = document.createElement('div');
     foot.id = 'wad-foot';
-    foot.textContent = 'Ctrl+Shift+F Cari Pintar · Alt+1..9 Portal · Alt+U Unread Portal · 08xx Chat Langsung';
+    foot.textContent = 'Ctrl+Shift+F Cari Pintar · Alt+1..9 Categorize · Alt+U Unread · 08xx Chat Langsung';
 
     modal.appendChild(head);
     modal.appendChild(listEl);
@@ -2478,15 +2996,19 @@
     ctxMenuEl.id = 'wad-ctx-menu';
     document.body.appendChild(ctxMenuEl);
 
-    portalModalEl = document.createElement('div');
-    portalModalEl.id = 'wad-portal-modal-bg';
-    portalModalEl.addEventListener('click', (ev) => {
-      if (ev.target === portalModalEl) portalModalEl.classList.remove('open');
+    catModalEl = document.createElement('div');
+    catModalEl.id = 'wad-portal-modal-bg';
+    catModalEl.addEventListener('click', (ev) => {
+      if (ev.target === catModalEl) catModalEl.classList.remove('open');
     });
     const pmCard = document.createElement('div');
     pmCard.className = 'wad-pm-card';
-    portalModalEl.appendChild(pmCard);
-    document.body.appendChild(portalModalEl);
+    catModalEl.appendChild(pmCard);
+    document.body.appendChild(catModalEl);
+
+    dlVaultPopoverEl = document.createElement('div');
+    dlVaultPopoverEl.id = 'wad-dl-popover';
+    document.body.appendChild(dlVaultPopoverEl);
 
     buildSmartPanel();
 
@@ -2521,6 +3043,13 @@
         closeCtxMenu();
       }
       if (
+        dlVaultPopoverEl &&
+        dlVaultPopoverEl.classList.contains('open') &&
+        !dlVaultPopoverEl.contains(ev.target)
+      ) {
+        closeDlPopover();
+      }
+      if (
         smartPanelEl &&
         smartState.open &&
         !smartPanelEl.contains(ev.target) &&
@@ -2538,10 +3067,10 @@
     setInterval(() => {
       syncTheme();
       mountNativeSidebarHooks();
-      applyPortalFilterToChatList();
+      applyCategorizeFilter();
       detectAccountAndActiveChat();
-    }, 900);
-    setInterval(passiveVaultScan, 2500);
+    }, 850);
+    setInterval(passiveVaultScan, 2200);
   };
 
   if (document.readyState === 'loading') {
@@ -2556,41 +3085,31 @@
       if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
         ev.stopPropagation();
-        if (overlay && overlay.classList.contains('open')) {
-          closePalette();
-        } else {
-          openPalette();
-        }
+        if (overlay && overlay.classList.contains('open')) closePalette();
+        else openPalette();
         return;
       }
       if (ev.ctrlKey && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
         ev.stopPropagation();
-        if (smartState.open) {
-          closeSmartSearch();
-        } else {
-          openSmartSearch();
-        }
+        if (smartState.open) closeSmartSearch();
+        else openSmartSearch({ portalId: activeCatId });
         return;
       }
       if (ev.altKey && !ev.ctrlKey && !ev.shiftKey) {
         if (ev.key >= '1' && ev.key <= '9') {
           ev.preventDefault();
           const idx = Number(ev.key) - 1;
-          if (idx === 0) {
-            activePortalId = '';
-          } else if (state.portals[idx - 1]) {
-            activePortalId = state.portals[idx - 1].id;
-          } else {
-            return;
-          }
-          renderPortalBar();
-          applyPortalFilterToChatList();
+          if (idx === 0) activeCatId = '';
+          else if (state.portals[idx - 1]) activeCatId = state.portals[idx - 1].id;
+          else return;
+          renderCategorizeBar();
+          applyCategorizeFilter();
           return;
         }
         if (ev.key.toLowerCase() === 'u') {
           ev.preventDefault();
-          jumpToNextUnreadInActivePortal();
+          jumpToNextUnreadInActiveCat();
           return;
         }
       }
@@ -2617,8 +3136,11 @@
       syncTheme();
       applyPrivacyClass();
       mountNativeSidebarHooks();
-      renderPortalBar();
+      renderCategorizeBar();
       refreshSmartFilterHighlights();
+      if (dlVaultPopoverEl && dlVaultPopoverEl.classList.contains('open')) {
+        renderDlVaultPopover();
+      }
       if (lockOverlay) {
         lockOverlay.classList.toggle('open', Boolean(state.locked));
         if (state.locked && lockMsgEl) {
@@ -2631,8 +3153,13 @@
     }
   };
 
+  window.__wadSelectCategory = (id) => {
+    activeCatId = id || '';
+    renderCategorizeBar();
+    applyCategorizeFilter();
+  };
   window.__wadOpenPalette = () => openPalette();
-  window.__wadOpenSmartSearch = () => openSmartSearch();
+  window.__wadOpenSmartSearch = () => openSmartSearch({ portalId: activeCatId });
   window.__wadSearchResult = (resp) => renderSmartSearchResult(resp);
   window.__wadToast = (msg, filePath) => showToast(msg, filePath);
 

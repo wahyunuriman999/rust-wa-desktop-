@@ -4,19 +4,19 @@ Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray
 
 ## Download Langsung (Windows x64)
 
-* **[Download WaDesktopRust-v0.6.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.0/WaDesktopRust-v0.6.0-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
-* [Lihat Halaman Release v0.6.0](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.6.0)
+* **[Download WaDesktopRust-v0.6.1-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.1/WaDesktopRust-v0.6.1-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
+* [Lihat Halaman Release v0.6.1](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.6.1)
 
 ---
 
-## Fitur Utama (v0.6.0 — Portals, Smart Search, Local Vault & Clean Taskbar)
+## Fitur Utama (v0.6.1 — Categorize, Smart Search, Local Vault & Clean Taskbar)
 
-### Portal Pengelompokan Grup & Chat (Menyatu di Sidebar WhatsApp)
-1. **Portal Kustom (`Kerja`, `Kampus`, `Proyek`, dll.)**
+### Categorize Pengelompokan Grup & Chat (Menyatu di Sidebar WhatsApp)
+1. **Categorize Kustom (`Kerja`, `Kampus`, `Proyek`, dll.)**
    * Muncul langsung sebagai baris pill di bawah kotak pencarian WhatsApp dan otomatis mengikuti tema **Terang** maupun **Gelap**.
-   * Mendukung **aturan kata kunci otomatis** (misal semua grup berisi `Kelas`, `TI`, `Dosen` otomatis masuk portal **Kampus**), tombol 1-klik `⊞` saat hover di chat, dan perpindahan cepat via `Alt+1`–`Alt+9`.
-2. **Pin Tanpa Batas, Mute per Portal, Unread Queue (`Alt+U`), & Rak File Portal**
-   * Setiap portal bisa menyematkan (**Pin**) chat tanpa batas 3-chat bawaan WhatsApp, menyenyapkan notifikasi khusus satu portal (klik kanan portal → *Senyapkan Notifikasi Portal*), melompat ke unread khusus portal aktif (`Alt+U`), serta membuka **Rak File Portal** (`📁`) untuk melihat semua PDF/Excel/Word/Foto dalam portal tersebut.
+   * Klik **`+ Categorize`** untuk langsung memilih grup/chat (termasuk grup dalam Komunitas), menyematkan (**Pin tanpa batas**), dan opsional menambahkan aturan kata kunci otomatis dalam satu langkah.
+2. **Aksi 1-Klik Langsung di Bar Categorize**
+   * **`🔍 Cari Pintar`** (`Ctrl+Shift+F` + tombol **`Pintar`** di search bar), **`📁 Rak File`** (Quick File Shelf), **`↓ Unread`** (`Alt+U` lompat cepat unread di Categorize aktif), **`🔔/🔕 Mute`** (Mode Fokus / Mute per Categorize), **`📌 Kelola`** (Pin tanpa batas & pilih grup), serta **`⚙ Unduhan`** (atur folder default, mode Save As, auto-rapi per Categorize & Nama Chat, dan status Brankas Lokal per nomor WA).
 
 ### Pencarian Sangat Pintar & Brankas Lokal per Nomor
 3. **Smart Search (`Ctrl+Shift+F` atau tombol `Pintar` di Search Bar)**
@@ -58,7 +58,7 @@ Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray
 ## Cara Install
 
 ### Opsi A — Paket Installer (Disarankan)
-1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.6.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.0/WaDesktopRust-v0.6.0-win-x64.zip)**.
+1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.6.1-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.1/WaDesktopRust-v0.6.1-win-x64.zip)**.
 2. Ekstrak seluruh isi ZIP ke folder sementara.
 3. Klik dua kali **`Install.bat`**.
 
