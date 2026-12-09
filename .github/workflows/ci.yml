@@ -1,0 +1,60 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC environment (for rc.exe resource compiler)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests (warnings denied)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --locked
+
+      - name: Run Clippy audit
+        continue-on-error: true
+        run: cargo clippy --all-targets --locked
+
+      - name: Build release binary
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release --locked
+
+      - name: Package Windows x64 ZIP artifact
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "wa-desktop-rust-pkg"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "target\release\wa-desktop-rust.exe" $stage
+          Copy-Item "installer\*" $stage
+          $zipPath = Join-Path $env:RUNNER_TEMP "WaDesktopRust-win-x64.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaDesktopRust-win-x64
+          path: ${{ runner.temp }}/WaDesktopRust-win-x64.zip
+          retention-days: 14

@@ -1,8 +1,13 @@
 [package]
 name = "wa-desktop-rust"
-version = "0.6.3"
+version = "0.7.0"
 edition = "2024"
-description = "Lightweight, smooth, and hardened WhatsApp Desktop wrapper built in Rust with native WebView2"
+description = "Lightweight, open-source WhatsApp Desktop client for Windows built in Rust with native WebView2, Categorize, Smart Search, and per-account Local Vault"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/wahyunuriman999/rust-wa-desktop-"
+keywords = ["whatsapp", "desktop", "rust", "webview2", "windows"]
+categories = ["gui", "os::windows-apis"]
 
 [dependencies]
 tao = "0.38"

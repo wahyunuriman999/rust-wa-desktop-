@@ -1,3 +1,8 @@
 /target/
 **/*.rs.bk
 *.pdb
+*.zip
+*.log
+idb_schema.txt
+.DS_Store
+Thumbs.db

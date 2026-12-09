@@ -19,7 +19,10 @@ Start-Sleep -Milliseconds 500
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 foreach ($file in "wa-desktop-rust.exe", "WebView2Loader.dll", "Uninstall.bat", "Uninstall.ps1") {
-    Copy-Item (Join-Path $SourceDir $file) $InstallDir -Force
+    $srcFile = Join-Path $SourceDir $file
+    if (Test-Path $srcFile) {
+        Copy-Item $srcFile $InstallDir -Force
+    }
 }
 
 $WshShell = New-Object -ComObject WScript.Shell

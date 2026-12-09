@@ -33,6 +33,8 @@
   let unreadCursor = 0;
   let idbScanInFlight = false;
   let lastIdbScanAt = 0;
+  let jumpInFlight = false;
+  let activeChatTitleInCat = '';
   const ingestedKeys = new Set();
 
   // Palette & core elements
@@ -307,6 +309,7 @@
       transition: background 100ms ease;
     }
     .wad-cl-row:hover { background: var(--wad-hover); }
+    .wad-cl-row.active-chat { background: var(--wad-hover); }
     .wad-cl-row.pinned { border-left: 3px solid var(--wad-accent); padding-left: 11px; }
     .wad-cl-avatar {
       width: 44px;
@@ -1273,7 +1276,7 @@
           preview: existing ? existing.preview || '' : '',
           time: hm || (existing ? existing.time || '' : ''),
           ts: Math.max(ts, existing ? existing.ts || 0 : 0),
-          unread: unread || (existing ? existing.unread || 0 : 0),
+          unread,
         };
         mergedDetected.set(title.toLowerCase(), entry);
 
@@ -1461,6 +1464,11 @@
     return { title, community, unread, preview, timeHm, isGroup: hasGroupIcon, rowMediaKind };
   };
 
+  const isPaneSideVisible = () => {
+    const pane = document.getElementById('pane-side');
+    return Boolean(pane && pane.style.display !== 'none' && pane.getBoundingClientRect().height > 40);
+  };
+
   const mergeChatsFromDomAndVault = () => {
     const map = new Map();
     const put = (c) => {
@@ -1489,20 +1497,23 @@
 
     (state.vaultChats || []).forEach(put);
     detectedChats.forEach(put);
-    getChatRows().forEach((row) => {
-      const info = extractRowInfo(row);
-      if (info.title) {
-        put({
-          title: info.title,
-          isGroup: info.isGroup,
-          community: info.community,
-          preview: info.preview,
-          time: info.timeHm,
-          ts: Math.floor(Date.now() / 1000),
-          unread: info.unread,
-        });
-      }
-    });
+    if (isPaneSideVisible()) {
+      getChatRows().forEach((row) => {
+        if (row.getBoundingClientRect().height < 40) return;
+        const info = extractRowInfo(row);
+        if (info.title) {
+          put({
+            title: info.title,
+            isGroup: info.isGroup,
+            community: info.community,
+            preview: info.preview,
+            time: info.timeHm,
+            ts: Math.floor(Date.now() / 1000),
+            unread: info.unread,
+          });
+        }
+      });
+    }
 
     detectedChats = Array.from(map.values())
       .sort((a, b) => (b.ts || 0) - (a.ts || 0) || a.title.localeCompare(b.title))
@@ -1694,14 +1705,28 @@
         .filter(Boolean);
       chatList.textContent = '';
 
-      const filtered = allCandidates.filter((item) => {
-        if (filterMode === 'group' && !item.isGroup) return false;
-        if (q) {
-          const hay = `${item.title} ${item.community || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
+      const filtered = allCandidates
+        .filter((item) => {
+          if (filterMode === 'group' && !item.isGroup) return false;
+          if (q) {
+            const hay = `${item.title} ${item.community || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const rank = (it) => {
+            const low = it.title.toLowerCase();
+            if (Array.from(pinnedSet).some((p) => p.toLowerCase() === low)) return 0;
+            if (Array.from(selectedSet).some((s) => s.toLowerCase() === low)) return 1;
+            const auto = kwList.some(
+              (k) => low.includes(k) || (it.community && it.community.toLowerCase().includes(k))
+            );
+            return auto ? 2 : 3;
+          };
+          const diff = rank(a) - rank(b);
+          return diff !== 0 ? diff : (b.ts || 0) - (a.ts || 0);
+        });
 
       countSpan.textContent = `${selectedSet.size} dipilih · ${pinnedSet.size} di-pin`;
 
@@ -1714,7 +1739,7 @@
         return;
       }
 
-      filtered.slice(0, 120).forEach((item) => {
+      filtered.slice(0, 160).forEach((item) => {
         const row = document.createElement('div');
         row.className = 'wad-pm-chat-row';
 
@@ -1733,25 +1758,30 @@
               (item.community && item.community.toLowerCase().includes(k))
           );
         cb.checked = isManual || isAuto;
-        cb.addEventListener('change', () => {
-          if (cb.checked) {
-            selectedSet.add(item.title);
-          } else {
-            for (const s of Array.from(selectedSet)) {
-              if (s.toLowerCase() === item.title.toLowerCase()) selectedSet.delete(s);
+        if (isAuto) {
+          cb.disabled = true;
+          cb.title = 'Masuk otomatis karena cocok dengan Kata Kunci Otomatis di atas';
+        } else {
+          cb.addEventListener('change', () => {
+            if (cb.checked) {
+              selectedSet.add(item.title);
+            } else {
+              for (const s of Array.from(selectedSet)) {
+                if (s.toLowerCase() === item.title.toLowerCase()) selectedSet.delete(s);
+              }
+              for (const p of Array.from(pinnedSet)) {
+                if (p.toLowerCase() === item.title.toLowerCase()) pinnedSet.delete(p);
+              }
             }
-            for (const p of Array.from(pinnedSet)) {
-              if (p.toLowerCase() === item.title.toLowerCase()) pinnedSet.delete(p);
-            }
-          }
-          renderChecklist();
-        });
+            renderChecklist();
+          });
+        }
 
         const textWrap = document.createElement('div');
         textWrap.className = 'wad-pm-chat-text';
         const nm = document.createElement('span');
         nm.className = 'wad-pm-chat-name';
-        nm.textContent = isAuto ? `${item.title} (auto)` : item.title;
+        nm.textContent = isAuto ? `${item.title} ⚡ Auto` : item.title;
         textWrap.appendChild(nm);
         if (item.community || item.isGroup) {
           const cm = document.createElement('span');
@@ -1973,7 +2003,7 @@
 
   const renderCategorizeListOverlay = () => {
     const pane = document.getElementById('pane-side');
-    if (!pane || !catListOverlayEl) return;
+    if (!pane || !catListOverlayEl || jumpInFlight) return;
 
     const activeCat = state.portals.find((p) => p.id === activeCatId) || null;
     if (!activeCat) {
@@ -2034,9 +2064,14 @@
 
     items.forEach((c) => {
       const pinned = catIsPinned(activeCat, c.title);
+      const isCurrent =
+        activeChatTitleInCat && activeChatTitleInCat.toLowerCase() === c.title.toLowerCase();
       const row = document.createElement('div');
-      row.className = pinned ? 'wad-cl-row pinned' : 'wad-cl-row';
-      row.addEventListener('click', () => jumpToChatByName(c.title));
+      row.className = `wad-cl-row${pinned ? ' pinned' : ''}${isCurrent ? ' active-chat' : ''}`;
+      row.addEventListener('click', () => {
+        activeChatTitleInCat = c.title;
+        jumpToChatByName(c.title);
+      });
 
       const avatar = document.createElement('div');
       avatar.className = 'wad-cl-avatar';
@@ -2087,6 +2122,22 @@
       });
       actions.appendChild(pinBtn);
 
+      const isManualMember = (activeCat.chats || []).some(
+        (m) => m.trim().toLowerCase() === c.title.toLowerCase()
+      );
+      if (isManualMember) {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'wad-del';
+        rmBtn.title = `Keluarkan "${c.title}" dari ${activeCat.name}`;
+        rmBtn.textContent = '×';
+        rmBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          sendIpc(`portal_toggle_chat:${activeCat.id}\t${cleanField(c.title)}`);
+        });
+        actions.appendChild(rmBtn);
+      }
+
       bot.append(prev, actions);
       main.append(top, bot);
       row.append(avatar, main);
@@ -2096,28 +2147,31 @@
 
   // --- Attach hover assign buttons on native #pane-side rows & update unread badges ---
   const syncPaneSideDecorations = () => {
-    const rows = getChatRows();
-    rows.forEach((row) => {
-      const info = extractRowInfo(row);
-      if (info.title && !row.querySelector('.wad-row-portal-btn')) {
-        if (getComputedStyle(row).position === 'static') {
-          row.style.position = 'relative';
+    if (isPaneSideVisible()) {
+      const rows = getChatRows();
+      rows.forEach((row) => {
+        if (row.getBoundingClientRect().height < 40) return;
+        const info = extractRowInfo(row);
+        if (info.title && !row.querySelector('.wad-row-portal-btn')) {
+          if (getComputedStyle(row).position === 'static') {
+            row.style.position = 'relative';
+          }
+          const tagBtn = document.createElement('button');
+          tagBtn.type = 'button';
+          tagBtn.className = 'wad-row-portal-btn';
+          tagBtn.title = 'Masukkan ke Categorize / Pin di Categorize';
+          tagBtn.textContent = '⊞';
+          tagBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            const cur = extractRowInfo(row);
+            const r = tagBtn.getBoundingClientRect();
+            openChatAssignMenu(cur.title || info.title, cur.community, r.right - 190, r.bottom + 4);
+          });
+          row.appendChild(tagBtn);
         }
-        const tagBtn = document.createElement('button');
-        tagBtn.type = 'button';
-        tagBtn.className = 'wad-row-portal-btn';
-        tagBtn.title = 'Masukkan ke Categorize / Pin di Categorize';
-        tagBtn.textContent = '⊞';
-        tagBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          ev.preventDefault();
-          const cur = extractRowInfo(row);
-          const r = tagBtn.getBoundingClientRect();
-          openChatAssignMenu(cur.title || info.title, cur.community, r.right - 190, r.bottom + 4);
-        });
-        row.appendChild(tagBtn);
-      }
-    });
+      });
+    }
 
     mergeChatsFromDomAndVault();
     if (catBarEl) {
@@ -2375,11 +2429,18 @@
         waSearch.dispatchEvent(new Event('change', { bubbles: true }));
         return;
       }
-      // WhatsApp Web Lexical contenteditable search box
-      document.execCommand('selectAll', false);
+      // Place DOM Selection explicitly inside WhatsApp Web's Lexical contenteditable node.
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(waSearch);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
       if (text) {
         const ok = document.execCommand('insertText', false, text);
-        if (!ok || cleanField(waSearch.textContent).toLowerCase() !== text.toLowerCase()) {
+        const curTxt = cleanField(waSearch.textContent).toLowerCase();
+        if (!ok || !curTxt.includes(text.toLowerCase().slice(0, 8))) {
           const dt = new DataTransfer();
           dt.setData('text/plain', text);
           waSearch.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
@@ -2391,25 +2452,30 @@
   };
 
   const clickMatchingDomRow = (targetLow, searchLow) => {
-    const rows = getChatRows();
+    const rows = getChatRows()
+      .map((r) => ({ row: r, rect: r.getBoundingClientRect() }))
+      .filter((x) => x.rect.height >= 48 && x.rect.width > 120)
+      .sort((a, b) => a.rect.top - b.rect.top);
+
     const scoreRow = (row) => {
       const info = extractRowInfo(row);
       const t = info.title.toLowerCase();
       const tNorm = normalizeForSearch(info.title).toLowerCase();
       if (!t) return 0;
-      if (t === targetLow || tNorm === searchLow) return 3;
-      if (t.includes(targetLow) || targetLow.includes(t) || (searchLow && tNorm.includes(searchLow))) return 2;
+      if (t === targetLow || (searchLow && tNorm === searchLow)) return 4;
+      if (t.includes(targetLow) || targetLow.includes(t)) return 3;
+      if (searchLow && (tNorm.includes(searchLow) || searchLow.includes(tNorm))) return 2;
       const tokens = searchLow.split(/\s+/).filter((w) => w.length >= 2);
       if (tokens.length > 0 && tokens.every((w) => tNorm.includes(w))) return 1;
       return 0;
     };
     let bestRow = null;
     let bestScore = 0;
-    for (const r of rows) {
-      const s = scoreRow(r);
+    for (const { row } of rows) {
+      const s = scoreRow(row);
       if (s > bestScore) {
         bestScore = s;
-        bestRow = r;
+        bestRow = row;
       }
     }
     if (!bestRow) return false;
@@ -2422,25 +2488,26 @@
     return true;
   };
 
-  const clearWaSearchAndRestoreView = () => {
-    const side = document.getElementById('side');
-    if (side) {
-      const clearBtn = side.querySelector(
-        'button[aria-label*="Batalkan"], button[aria-label*="Cancel"], button[aria-label*="Bersihkan"], button[aria-label*="Clear"], button[aria-label*="Kembali"], button[aria-label*="Back"]'
-      );
-      if (clearBtn && (!catWrapEl || !catWrapEl.contains(clearBtn))) {
+  const clearWaSearchAndRestoreView = (usedSearch) => {
+    if (usedSearch) {
+      const waSearch = findWaSearchInput();
+      const searchBox = waSearch ? waSearch.closest('div[tabindex]') || waSearch.parentElement?.parentElement : null;
+      const clearBtn = searchBox
+        ? searchBox.querySelector(
+            'button[aria-label*="Batalkan"], button[aria-label*="Cancel"], button[aria-label*="Bersihkan"], button[aria-label*="Clear"], button[aria-label*="Kembali"], button[aria-label*="Back"]'
+          )
+        : null;
+      if (clearBtn && (!catWrapEl || !catWrapEl.contains(clearBtn)) && (!smartBtnEl || clearBtn !== smartBtnEl)) {
         fireFullClick(clearBtn);
-      } else {
-        const waSearch = findWaSearchInput();
-        if (waSearch) {
-          setWaSearchQuery(waSearch, '');
-          waSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        }
+      } else if (waSearch) {
+        setWaSearchQuery(waSearch, '');
+        waSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       }
     }
     setTimeout(() => {
+      jumpInFlight = false;
       renderCategorizeListOverlay();
-    }, 160);
+    }, 180);
   };
 
   let jumpTimer = null;
@@ -2451,26 +2518,27 @@
     if (!targetLow) return;
 
     clearInterval(jumpTimer);
+    jumpInFlight = true;
     const pane = document.getElementById('pane-side');
     if (catListOverlayEl) catListOverlayEl.classList.remove('open');
     if (pane) pane.style.display = '';
 
     // 1. Try immediate direct click if row is already rendered in #pane-side
     if (clickMatchingDomRow(targetLow, searchLow)) {
-      setTimeout(() => renderCategorizeListOverlay(), 140);
+      clearWaSearchAndRestoreView(false);
       return;
     }
 
-    // 2. Ensure WhatsApp's native filter (e.g. "Belum dibaca") isn't hiding the target chat
+    // 2. Reset WhatsApp's native filter (e.g. "Belum dibaca") so all chats are searchable
     const resetFilter = resetWaNativeFilterToAll();
     const startSearch = () => {
       if (clickMatchingDomRow(targetLow, searchLow)) {
-        setTimeout(() => renderCategorizeListOverlay(), 140);
+        clearWaSearchAndRestoreView(false);
         return;
       }
       const waSearch = findWaSearchInput();
       if (!waSearch) {
-        renderCategorizeListOverlay();
+        clearWaSearchAndRestoreView(false);
         return;
       }
       setWaSearchQuery(waSearch, searchTerm);
@@ -2480,17 +2548,17 @@
         if (clickMatchingDomRow(targetLow, searchLow)) {
           clearInterval(jumpTimer);
           jumpTimer = null;
-          setTimeout(clearWaSearchAndRestoreView, 220);
-        } else if (attempts >= 16) {
+          setTimeout(() => clearWaSearchAndRestoreView(true), 240);
+        } else if (attempts >= 18) {
           clearInterval(jumpTimer);
           jumpTimer = null;
-          showToast(`Chat "${chatName}" tidak ditemukan di pencarian WhatsApp`);
-          setTimeout(clearWaSearchAndRestoreView, 250);
+          showToast(`Chat "${chatName}" tidak ditemukan — coba cek di tab Semua`);
+          setTimeout(() => clearWaSearchAndRestoreView(true), 220);
         }
       }, 120);
     };
 
-    setTimeout(startSearch, resetFilter ? 180 : 30);
+    setTimeout(startSearch, resetFilter ? 240 : 40);
   };
 
   // --- Smart Search Panel ---
@@ -2839,13 +2907,13 @@
 
   // --- Accurate Account Detector & Fixed #main Header Active Chat Tracker ---
   const extractMainHeaderChatTitle = () => {
-    // 1. Prefer the currently selected row in #pane-side if available
-    const selectedRow = document.querySelector('#pane-side [aria-selected="true"]');
-    if (selectedRow) {
-      const info = extractRowInfo(selectedRow);
-      if (info.title && !isJunkTitle(info.title)) return info.title;
+    if (isPaneSideVisible()) {
+      const selectedRow = document.querySelector('#pane-side [aria-selected="true"]');
+      if (selectedRow && selectedRow.getBoundingClientRect().height >= 40) {
+        const info = extractRowInfo(selectedRow);
+        if (info.title && !isJunkTitle(info.title)) return info.title;
+      }
     }
-    // 2. Fallback: read the top-most non-status heading text in #main header
     const header = document.querySelector('#main header');
     if (!header) return '';
     const candidates = Array.from(header.querySelectorAll('span[dir="auto"], span[title], div[role="button"] span'))
@@ -2934,43 +3002,46 @@
     const batch = [];
     const today = localTodayYmd();
 
-    const rows = getChatRows();
-    for (const row of rows) {
-      if (batch.length >= 25) break;
-      const info = extractRowInfo(row);
-      if (!info.title || isJunkTitle(info.title) || !info.preview) continue;
-      const lower = info.preview.toLowerCase();
-      if (lower.includes('sekali lihat') || lower.includes('view once')) continue;
+    if (isPaneSideVisible()) {
+      const rows = getChatRows();
+      for (const row of rows) {
+        if (batch.length >= 25) break;
+        if (row.getBoundingClientRect().height < 40) continue;
+        const info = extractRowInfo(row);
+        if (!info.title || isJunkTitle(info.title) || !info.preview) continue;
+        const lower = info.preview.toLowerCase();
+        if (lower.includes('sekali lihat') || lower.includes('view once')) continue;
 
-      let sender = info.title;
-      let body = info.preview;
-      const colonIdx = info.preview.indexOf(':');
-      if (info.isGroup && colonIdx > 0 && colonIdx < 36) {
-        sender = info.preview.slice(0, colonIdx).trim();
-        body = info.preview.slice(colonIdx + 1).trim();
+        let sender = info.title;
+        let body = info.preview;
+        const colonIdx = info.preview.indexOf(':');
+        if (info.isGroup && colonIdx > 0 && colonIdx < 36) {
+          sender = info.preview.slice(0, colonIdx).trim();
+          body = info.preview.slice(colonIdx + 1).trim();
+        }
+        const fileM = body.match(
+          /[^\n\r]{1,120}\.(pdf|xlsx|xls|csv|docx|doc|pptx|ppt|zip|rar|mp4|mp3|ogg|jpg|jpeg|png|webp)\b/i
+        );
+        const fileName = fileM ? fileM[0].trim() : info.rowMediaKind === 'file' ? body.slice(0, 90) : '';
+        const explicitKind = fileM ? '' : info.rowMediaKind;
+
+        const key = `row|${info.title}|${sender}|${info.timeHm}|${explicitKind}|${fileName}|${body.slice(0, 44)}`;
+        if (ingestedKeys.has(key)) continue;
+        ingestedKeys.add(key);
+
+        batch.push(
+          [
+            cleanField(info.title),
+            info.isGroup ? '1' : '0',
+            cleanField(sender),
+            today,
+            info.timeHm,
+            explicitKind,
+            cleanField(fileName),
+            cleanField(body).slice(0, 320),
+          ].join('\t')
+        );
       }
-      const fileM = body.match(
-        /[^\n\r]{1,120}\.(pdf|xlsx|xls|csv|docx|doc|pptx|ppt|zip|rar|mp4|mp3|ogg|jpg|jpeg|png|webp)\b/i
-      );
-      const fileName = fileM ? fileM[0].trim() : info.rowMediaKind === 'file' ? body.slice(0, 90) : '';
-      const explicitKind = fileM ? '' : info.rowMediaKind;
-
-      const key = `row|${info.title}|${sender}|${info.timeHm}|${explicitKind}|${fileName}|${body.slice(0, 44)}`;
-      if (ingestedKeys.has(key)) continue;
-      ingestedKeys.add(key);
-
-      batch.push(
-        [
-          cleanField(info.title),
-          info.isGroup ? '1' : '0',
-          cleanField(sender),
-          today,
-          info.timeHm,
-          explicitKind,
-          cleanField(fileName),
-          cleanField(body).slice(0, 320),
-        ].join('\t')
-      );
     }
 
     const main = document.getElementById('main');

@@ -1,72 +1,145 @@
-# WhatsApp Desktop (Rust + Native WebView2)
+<p align="center">
+  <img src="assets/icon_preview_256.png" width="96" height="96" alt="WA Desktop Rust icon">
+</p>
 
-Aplikasi WhatsApp Desktop untuk Windows berbasis **Rust** (`wry` + `tao` + `tray-icon` + `webview2-com` + Win32/WinRT API) yang memanfaatkan **Microsoft Edge WebView2** bawaan sistem. Tampilan menyatu dengan tema Terang & Gelap WhatsApp Web, ringan dengan EcoQoS, dilengkapi Portal Grup, Smart Search, Brankas Lokal per nomor, pengatur lokasi unduhan, serta 100% aman bagi akun.
+<h1 align="center">WhatsApp Desktop (Rust + Native WebView2)</h1>
 
-## Download Langsung (Windows x64)
+<p align="center">
+  Lightweight, open-source Windows desktop client for WhatsApp Web built in Rust with native Win32/WinRT integration, custom chat categories, smart local search, and per-account archive vault.
+</p>
 
-* **[Download WaDesktopRust-v0.6.3-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.3/WaDesktopRust-v0.6.3-win-x64.zip)** — Klik untuk langsung mengunduh paket installer siap pakai (tanpa perlu compile).
-* [Lihat Halaman Release v0.6.3](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/tag/v0.6.3)
+<p align="center">
+  <a href="https://github.com/wahyunuriman999/rust-wa-desktop-/actions/workflows/ci.yml"><img src="https://github.com/wahyunuriman999/rust-wa-desktop-/actions/workflows/ci.yml/badge.svg" alt="Windows CI"></a>
+  <a href="https://github.com/wahyunuriman999/rust-wa-desktop-/releases/latest"><img src="https://img.shields.io/github/v/release/wahyunuriman999/rust-wa-desktop-?color=00a884" alt="Latest Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-0078d4.svg" alt="Windows x64">
+  <img src="https://img.shields.io/badge/rust-edition%202024-orange.svg" alt="Rust">
+</p>
 
----
-
-## Fitur Utama (v0.6.3 — Full Categorize View, Smart Search & Local Vault)
-
-### Categorize Pengelompokan Grup & Chat (Menyatu di Sidebar WhatsApp)
-1. **Categorize Kustom (`Kerja`, `Kampus`, `Proyek`, dll.)**
-   * Muncul langsung sebagai baris pill di bawah kotak pencarian WhatsApp dan otomatis mengikuti tema **Terang** maupun **Gelap**.
-   * Klik **`+ Categorize`** untuk langsung memilih grup/chat (termasuk grup dalam Komunitas), menyematkan (**Pin tanpa batas**), dan opsional menambahkan aturan kata kunci otomatis dalam satu langkah.
-2. **Aksi 1-Klik Langsung di Bar Categorize**
-   * **`🔍 Cari Pintar`** (`Ctrl+Shift+F` + tombol **`Pintar`** di search bar), **`📁 Rak File`** (Quick File Shelf), **`↓ Unread`** (`Alt+U` lompat cepat unread di Categorize aktif), **`🔔/🔕 Mute`** (Mode Fokus / Mute per Categorize), **`📌 Kelola`** (Pin tanpa batas & pilih grup), serta **`⚙ Unduhan`** (atur folder default, mode Save As, auto-rapi per Categorize & Nama Chat, dan status Brankas Lokal per nomor WA).
-
-### Pencarian Sangat Pintar & Brankas Lokal per Nomor
-3. **Smart Search (`Ctrl+Shift+F` atau tombol `Pintar` di Search Bar)**
-   * Gabungkan filter **Jenis File** (`PDF`, `Excel`, `Word`, `PPT`, `Foto`, `Video`, `VN`, `Link`), **Rentang Tanggal** (preset cepat atau kalender `Dari`–`Sampai`), **Cakupan** (`Grup`, `Personal`, atau **Portal tertentu**), dan **Pengirim**.
-   * Mendukung ketik bahasa santai (misal `excel dari budi minggu lalu di kerja`) yang otomatis berubah menjadi chip filter.
-4. **Local Account Vault per Nomor WA (`%LOCALAPPDATA%\WaDesktopRust\vault\`)**
-   * Portal, indeks pesan, dan catatan file unduhan diikat otomatis ke identitas nomor WA yang aktif. Saat terjadi logout lalu kamu login ulang dengan **nomor yang sama**, semua Portal, riwayat pencarian lokal, dan file yang pernah diunduh tetap utuh dan bisa langsung dibuka dari disk.
-
-### Unduhan Fleksibel & Ramah Taskbar Auto-Hide
-5. **Pengatur Lokasi Unduhan + Notifikasi Berhasil**
-   * Secara default file otomatis disimpan rapi ke `Downloads\WhatsApp\<Portal>\<Nama Chat>\file` tanpa menimpa file lama.
-   * Kamu bisa **memilih folder default sendiri** (*Pilih Folder Unduhan Default...*) atau menyalakan mode **Tanya Lokasi Setiap Unduh (Save As)** dari menu tray atau `Ctrl+K`.
-   * Setiap unduhan selesai langsung memunculkan **notifikasi Windows Action Center** dan toast dalam aplikasi dengan tombol **Buka** & **Folder**.
-6. **Perbaikan Taskbar Auto-Hide**
-   * Kedip taskbar merah (`FlashWindowEx`) kini default **OFF** agar taskbar Windows yang di-set *auto-hide* tidak lagi dipaksa muncul terus setiap ada chat baru.
-
-### Notifikasi Native, Kualitas Panggilan, & Optimasi OS (v0.4.0–v0.5.0)
-7. **Windows Action Center Native Toast**, **Call-Grade WebRTC & Call-Active EcoQoS Guard** (`DisplayCapture` + anti-throttle saat call), **Windows Efficiency Mode (EcoQoS) + Trim RAM**, **Multi-Akun Native**, **Windows Hello App Lock (`Ctrl+Alt+L`)**, **Protocol Handler `whatsapp://`**, **Anti-Screenshot (`WDA_EXCLUDEFROMCAPTURE`)**, **Privacy Shield (`Ctrl+Alt+P`)**, **Mode Fokus**, **Always on Top (`Ctrl+Alt+T`)**, **Mini Floating Mode**, **Boss Panic Hide (`Ctrl+Alt+X`)**, dan **Autostart `--minimized`**.
+<p align="center">
+  <strong>English</strong> · <a href="README.id.md">Bahasa Indonesia</a>
+</p>
 
 ---
 
-## Ringkasan Shortcut
+## Download (Windows x64)
 
-| Shortcut | Cakupan | Fungsi |
+* **[Download WaDesktopRust-v0.7.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.7.0/WaDesktopRust-v0.7.0-win-x64.zip)** (~900 KB portable + installer package, no compilation required).
+* [Browse All Releases](https://github.com/wahyunuriman999/rust-wa-desktop-/releases)
+
+Requires **Windows 10/11 (x64)** with **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and modern Windows 10).
+
+---
+
+## Why This Project Exists
+
+Official WhatsApp desktop clients either carry heavy browser runtimes or lack desktop power-user features like custom chat folders, cross-chat file filtering, and organized downloads. `wa-desktop-rust` wraps the official `https://web.whatsapp.com/` using Windows' built-in Edge WebView2 (~1.6 MB native Rust binary) and adds practical desktop capabilities strictly on top of local OS APIs and read-only storage observation.
+
+* **Account-safe by design**: Uses official WhatsApp Web without protocol spoofing, unofficial endpoints, or automated messaging.
+* **Zero telemetry**: Everything stays on your machine under `%LOCALAPPDATA%\WaDesktopRust`.
+* **Light & Dark native UI**: All injected controls automatically adapt to WhatsApp Web's Light and Dark themes.
+
+---
+
+## Key Features
+
+### Chat Organization & Smart Search
+* **Categorize (Custom Chat & Group Folders)**: Group chats and groups into custom tabs (`Work`, `Campus`, `Family`, etc.) right under WhatsApp's search bar. Pick groups and unlimited pinned chats in one step, or use comma-separated auto-keywords.
+* **Per-Category Tools (1-Click)**:
+  * **Quick File Shelf** (`📁`): View all PDFs, spreadsheets, documents, and media shared across a category.
+  * **Unread Queue** (`Alt+U`): Jump to the next unread chat inside the active category only.
+  * **Per-Category Mute** (`🔔` / `🔕`): Silence desktop notifications for an entire category (for example, muting `Work` after hours while keeping `Family` active).
+  * **Unlimited Pins per Category**: Pin as many chats as you want to the top of any category.
+* **Smart Search (`Ctrl+Shift+F` or `Pintar` button in the search bar)**:
+  * Filter by **file type** (`PDF`, `Excel`, `Word`, `PPT`, `Photo`, `Video`, `Voice Note`, `Link`), **date range** (presets or custom calendar), **scope** (`Groups`, `Personal`, or specific `Categorize`), and **sender**.
+  * Supports natural-language queries like `excel dari budi minggu lalu di kerja`.
+* **Per-Number Local Archive Vault**: Categories, chat rosters, message metadata, and downloaded file records are stored locally per WhatsApp account (`%LOCALAPPDATA%\WaDesktopRust\vault\acc_<number>\`). If you log out and log back in with the same phone number, your categories, search index, and downloaded file links remain intact.
+
+### Native Windows Integration & Privacy
+* **Flexible Download Manager**: Auto-organizes downloads into `<DownloadRoot>\<Categorize>\<ChatName>\file` with collision-safe naming (`file (1).xlsx`), optional custom default folder picker, optional **Ask where to save (Save As)** mode, and Action Center completion notifications with 1-click **Open** / **Folder** buttons.
+* **Windows Action Center Native Toasts**: Uses WinRT `ToastNotificationManager` with click-to-focus via `whatsapp://open`, respecting Privacy Shield, App Lock, Focus Mode, and per-category mutes.
+* **Auto-Hide Taskbar Friendly**: Red taskbar flashing (`FlashWindowEx`) is **OFF** by default so an auto-hidden Windows taskbar stays hidden when new messages arrive.
+* **Call-Grade WebRTC & Call-Active EcoQoS Guard**: Enables screen sharing (`DisplayCapture`), hardware video decode, mDNS local IP hiding, and automatically suspends EcoQoS throttling and RAM trimming while a call or audio playback is active.
+* **Windows Efficiency Mode (EcoQoS) + Child RAM Trim**: Moves WebView2 processes into low-power EcoQoS and trims working sets while minimized to the system tray.
+* **Multi-Account Support**: Open isolated secondary accounts from the tray menu, `Ctrl+K`, or `--profile work`.
+* **Windows Hello App Lock (`Ctrl+Alt+L`)**, **Anti-Screenshot (`WDA_EXCLUDEFROMCAPTURE`)**, **Privacy Shield (`Ctrl+Alt+P`)**, **Always on Top (`Ctrl+Alt+T`)**, **Mini Floating Mode**, **Boss Panic Hide (`Ctrl+Alt+X`)**, **Command Palette (`Ctrl+K`)**, **Quick Reply Snippets**, **Persistent Zoom**, and **`whatsapp://` Protocol Handler**.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Scope | Action |
 | :--- | :--- | :--- |
-| `Ctrl+Shift+F` | Dalam WhatsApp | Buka / Tutup Smart Search & Brankas Lokal |
-| `Alt+1` .. `Alt+9` | Dalam WhatsApp | Pindah Portal (`Alt+1` = Semua, `Alt+2` = Portal 1, dst.) |
-| `Alt+U` | Dalam WhatsApp | Lompat ke chat belum dibaca berikutnya di Portal aktif |
-| `Ctrl+K` | Dalam WhatsApp | Command Palette (Pengaturan Unduhan, Portal, Chat Nomor, Template, Trim RAM) |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Dalam WhatsApp | Perbesar / Perkecil / Reset Zoom (70%–150%) |
-| `Ctrl+Alt+W` | Global Windows | Tampilkan / Sembunyikan WhatsApp |
-| `Ctrl+Alt+L` | Global Windows | Kunci Aplikasi Sekarang (Windows Hello) |
-| `Ctrl+Alt+P` | Global Windows | Nyalakan / Matikan Privacy Shield |
-| `Ctrl+Alt+T` | Global Windows | Nyalakan / Matikan Always on Top |
-| `Ctrl+Alt+X` | Global Windows | Boss Panic Hide (sembunyikan + aktifkan semua proteksi) |
+| `Ctrl+Shift+F` | In-app | Open / close Smart Search & Local Vault |
+| `Alt+1` .. `Alt+9` | In-app | Switch Categorize tab (`Alt+1` = All) |
+| `Alt+U` | In-app | Jump to next unread chat in active Categorize |
+| `Ctrl+K` | In-app | Command Palette (direct phone chat, templates, downloads, RAM trim) |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | In-app | Zoom in / out / reset (70%–150%) |
+| `Ctrl+Alt+W` | Global Windows | Show / hide WhatsApp window |
+| `Ctrl+Alt+L` | Global Windows | Lock app immediately (Windows Hello) |
+| `Ctrl+Alt+P` | Global Windows | Toggle Privacy Shield (blur chats) |
+| `Ctrl+Alt+T` | Global Windows | Toggle Always on Top |
+| `Ctrl+Alt+X` | Global Windows | Boss Panic Hide (hide + enable all privacy protections) |
 
 ---
 
-## Cara Install
+## Architecture
 
-### Opsi A — Paket Installer (Disarankan)
-1. Klik untuk langsung mengunduh: **[WaDesktopRust-v0.6.3-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.6.3/WaDesktopRust-v0.6.3-win-x64.zip)**.
-2. Ekstrak seluruh isi ZIP ke folder sementara.
-3. Klik dua kali **`Install.bat`**.
+Zero heavy runtime dependencies—only native Windows crates (`wry`, `tao`, `tray-icon`, `webview2-com`, `windows-sys`, `windows-core`, `url`):
 
-### Opsi B — Build dari Source Code (Developer)
+```text
+src/
+├── main.rs       # Window lifecycle, tray menu, WebView2 setup, IPC router
+├── vault.rs      # Per-account Local Vault, Categorize engine, Smart Search parser
+├── downloads.rs  # Auto-organized download paths, native Windows folder/Save As dialogs
+├── notify.rs     # WinRT Windows Action Center Toast notifications & AUMID registration
+├── power.rs      # Windows Efficiency Mode (EcoQoS) & child process RAM trimming
+├── lock.rs       # Windows Hello (UserConsentVerifier) biometric/PIN lock
+├── platform.rs   # Single-instance mutex, global hotkeys, dark titlebar, capture shield, autostart
+├── protocol.rs   # CLI args & whatsapp:// / wa.me deep-link handling
+├── security.rs   # Strict URL allowlist & external browser handoff
+├── settings.rs   # Atomic key-value config persistence
+├── snippets.rs   # Quick reply template storage
+├── unread.rs     # Document title unread count parser
+├── icon.rs       # Multi-resolution WA x Rust icon & unread badge generator
+└── inject.js     # Adaptive Light/Dark UI hooks & read-only IndexedDB/DOM indexer
+```
+
+---
+
+## Build from Source
+
+### Prerequisites
+* Windows 10 or Windows 11 (x64)
+* [Rust toolchain](https://rustup.rs/) (`x86_64-pc-windows-msvc` recommended, or `x86_64-pc-windows-gnu` with WinLibs/MinGW)
+
+### Commands (MSVC — recommended)
 ```powershell
 git clone https://github.com/wahyunuriman999/rust-wa-desktop-.git
 cd rust-wa-desktop-
 cargo test
 cargo build --release
+.\target\release\wa-desktop-rust.exe
 ```
-Salin `WebView2Loader.dll` (`x64`) ke sebelah `.\target\release\wa-desktop-rust.exe` (pada toolchain `gnu`), lalu jalankan.
+
+### Commands (GNU / WinLibs)
+When building with `x86_64-pc-windows-gnu`, place the `x64` `WebView2Loader.dll` (generated under `target\release\build\webview2-com-sys-*\out\x64\`) next to `wa-desktop-rust.exe`.
+
+---
+
+## Contributing & Security
+
+Contributions, bug reports, and ideas are welcome. Please read:
+* [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, PR guidelines, and project non-goals
+* [SECURITY.md](SECURITY.md) — security model and how to report vulnerabilities
+* [CHANGELOG.md](CHANGELOG.md) — release history
+
+---
+
+## Disclaimer
+
+This is an independent open-source project and is **not affiliated with, endorsed by, or connected to WhatsApp LLC or Meta Platforms, Inc.** "WhatsApp" is a trademark of WhatsApp LLC. This software simply hosts the official `https://web.whatsapp.com/` interface inside a native Windows WebView2 window.
+
+## License
+
+Released under the [MIT License](LICENSE).

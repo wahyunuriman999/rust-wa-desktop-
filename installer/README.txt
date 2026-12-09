@@ -1,4 +1,4 @@
-WhatsApp Desktop (Rust + Native WebView2) - v0.6.3 (Windows x64)
+WhatsApp Desktop (Rust + Native WebView2) - v0.7.0 (Windows x64)
 ====================================================================
 
 CARA INSTALL
@@ -7,20 +7,18 @@ CARA INSTALL
 3. Shortcut "WhatsApp Desktop" dibuat di Desktop & Start Menu dengan ikon WA x Rust.
 4. Protokol "whatsapp://" otomatis terdaftar dan aplikasi siap di system tray setiap Windows menyala.
 
-FITUR BARU v0.6.2
-- Pembacaan Read-Only IndexedDB Lokal WhatsApp (model-storage): langsung mengenali seluruh grup & chat (termasuk yang jauh di bawah scroll), pesan historis dengan tanggal asli, serta semua lampiran PDF/Excel/Word/PPT/Foto/Video/VN ke Brankas Lokal per nomor WA.
-- Tampilan Categorize Penuh: seluruh grup/chat dalam Categorize tampil rapi (Pinned di paling atas) dan bisa dibuka dalam 1 klik meski posisinya jauh di bawah daftar chat WhatsApp.
-- Cari Pintar Lengkap & Rapi: seluruh tombol filter tampil utuh tanpa terpotong, tombol Reset & Sinkron, serta perbaikan deteksi nama chat aktif & Mute grup format "Pengirim @ Grup".
-- Cari Pintar (Ctrl+Shift+F / tombol "Pintar" di search bar): filter jenis file (PDF, Excel, Word, PPT, Foto, Video, VN, Link), rentang tanggal, grup/personal, portal, pengirim, serta bahasa santai (mis. "excel dari budi minggu lalu di kerja").
-- Brankas Lokal per Nomor WA: portal, indeks pesan, dan arsip file unduhan tersimpan lokal di bawah nomor aktif sehingga tetap utuh saat logout dan login ulang di nomor yang sama.
-- Pengatur Lokasi Unduhan Fleksibel: default otomatis rapi per Portal & Chat (Downloads\WhatsApp\<Portal>\<Chat>), bisa ganti folder default, bisa aktifkan mode "Tanya Lokasi Setiap Unduh (Save As)", serta notifikasi berhasil di Windows Action Center & tombol Buka/Folder.
-- Ramah Taskbar Auto-Hide: kedip taskbar merah dimatikan secara default agar taskbar tersembunyi tidak muncul terus saat ada chat masuk.
+FITUR UTAMA v0.7.0 (OPEN SOURCE EDITION)
+- Categorize Pengelompokan Grup & Chat: klik "+ Categorize" langsung pilih grup/chat & Pin tanpa batas dalam 1 langkah, dilengkapi aturan kata kunci otomatis, tombol keluarkan cepat (x), Mute per Categorize, Rak File, dan Lompat Unread (Alt+U).
+- Cari Pintar (Ctrl+Shift+F / tombol "Pintar" di search bar): filter Jenis File (PDF, Excel, Word, PPT, Foto, Video, VN, Link), Rentang Tanggal, Grup/Personal, Categorize, Pengirim, serta bahasa santai.
+- Brankas Lokal per Nomor WA: data Categorize, daftar chat, indeks pencarian, dan catatan file unduhan tersimpan lokal terpisah per nomor sehingga tetap utuh saat logout & login ulang di nomor yang sama.
+- Pengatur Lokasi Unduhan Fleksibel: default otomatis rapi per Categorize & Nama Chat (Downloads\WhatsApp\<Categorize>\<Chat>), bisa pilih folder default sendiri atau mode Save As, lengkap dengan notifikasi Action Center & tombol Buka/Folder.
+- Ramah Taskbar Auto-Hide, Windows Action Center Toast, Call-Active EcoQoS Guard, Multi-Akun, Windows Hello App Lock, Anti-Screenshot, Privacy Shield, dan Always on Top.
 
 SHORTCUT KEYBOARD
 - Ctrl+Shift+F (dalam WA) : Cari Pintar & Brankas Lokal
-- Alt+1..9     (dalam WA) : Pindah Portal cepat
-- Alt+U        (dalam WA) : Lompat ke chat belum dibaca di Portal aktif
-- Ctrl+K       (dalam WA) : Command Palette (Unduhan, Portal, Chat Nomor, Template, Trim RAM)
+- Alt+1..9     (dalam WA) : Pindah Categorize cepat
+- Alt+U        (dalam WA) : Lompat ke chat belum dibaca di Categorize aktif
+- Ctrl+K       (dalam WA) : Command Palette (Chat Nomor, Template, Unduhan, Trim RAM)
 - Ctrl++ / - / 0          : atur & simpan Zoom tampilan (70% - 150%)
 - Ctrl+Alt+W   (global)   : tampilkan / sembunyikan WhatsApp
 - Ctrl+Alt+L   (global)   : kunci aplikasi sekarang (Windows Hello)
@@ -30,3 +28,6 @@ SHORTCUT KEYBOARD
 
 UNINSTALL
 - Jalankan "Uninstall.bat" dari %LOCALAPPDATA%\Programs\WaDesktopRust
+
+LISENSI & REPOSITORY
+- Lisensi MIT (Open Source): https://github.com/wahyunuriman999/rust-wa-desktop-
