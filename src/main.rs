@@ -90,6 +90,13 @@ enum AppEvent {
     ResetDownloadDir,
     ToggleDownloadAsk,
     ToggleDownloadOrganize,
+    ToggleDownloadAutoOpen,
+    OpenNextDownload,
+    ZipBatchStart(usize, String),
+    ZipBatchFinalize,
+    ZipBatchFinished(Option<PathBuf>, usize),
+    ExportSelectedText(String, String),
+    SaveBookmark(String, bool, String),
     OpenLocalFile(String),
     RevealLocalFile(String),
     NativeNotify(String, String),
@@ -219,6 +226,23 @@ fn parse_ipc_command(body: &str) -> Option<AppEvent> {
     if let Some(payload) = body.strip_prefix("vault_search:") {
         return Some(AppEvent::VaultSearch(payload.to_string()));
     }
+    if let Some(rest) = body.strip_prefix("zip_batch_start:") {
+        let (cnt_str, label) = rest.split_once('\t').unwrap_or((rest, "WhatsApp_Files"));
+        let expected = cnt_str.trim().parse::<usize>().ok()?.clamp(1, 100);
+        return Some(AppEvent::ZipBatchStart(expected, label.to_string()));
+    }
+    if let Some(rest) = body.strip_prefix("export_text:") {
+        let (chat, raw_text) = rest.split_once('\t')?;
+        let text = raw_text.replace("\\n", "\n");
+        return Some(AppEvent::ExportSelectedText(chat.to_string(), text));
+    }
+    if let Some(rest) = body.strip_prefix("save_bookmark:") {
+        let mut parts = rest.splitn(3, '\t');
+        let chat = parts.next()?.to_string();
+        let is_group = parts.next()? == "1";
+        let raw_text = parts.next()?.replace("\\n", "\n");
+        return Some(AppEvent::SaveBookmark(chat, is_group, raw_text));
+    }
     if let Some(path) = body.strip_prefix("open_file:") {
         return Some(AppEvent::OpenLocalFile(path.to_string()));
     }
@@ -254,6 +278,9 @@ fn parse_ipc_command(body: &str) -> Option<AppEvent> {
         "reset_download_dir" => Some(AppEvent::ResetDownloadDir),
         "toggle_download_ask" => Some(AppEvent::ToggleDownloadAsk),
         "toggle_download_organize" => Some(AppEvent::ToggleDownloadOrganize),
+        "toggle_download_auto_open" => Some(AppEvent::ToggleDownloadAutoOpen),
+        "open_next_download" => Some(AppEvent::OpenNextDownload),
+        "zip_batch_finalize" => Some(AppEvent::ZipBatchFinalize),
         "panic_boss" => Some(AppEvent::PanicBossKey),
         "zoom_in" => Some(AppEvent::ZoomDelta(10)),
         "zoom_out" => Some(AppEvent::ZoomDelta(-10)),
@@ -339,7 +366,7 @@ fn sync_page_state(
     let dl_root = downloads::effective_download_root(settings);
     let (v_msgs, v_files) = vault.stats();
     let js = format!(
-        "window.__wadSync && window.__wadSync({{privacy:{},focus:{},aot:{},captureShield:{},mini:{},locked:{},appLock:{},zoom:{},taskbarFlash:{},downloadDir:\"{}\",downloadAsk:{},downloadOrganize:{},snippets:{},portals:{},vaultChats:{},vaultAccount:\"{}\",vaultMessages:{},vaultFiles:{}}});",
+        "window.__wadSync && window.__wadSync({{privacy:{},focus:{},aot:{},captureShield:{},mini:{},locked:{},appLock:{},zoom:{},taskbarFlash:{},downloadDir:\"{}\",downloadAsk:{},downloadOrganize:{},downloadAutoOpen:{},snippets:{},portals:{},vaultChats:{},localFiles:{},vaultAccount:\"{}\",vaultMessages:{},vaultFiles:{}}});",
         settings.privacy || locked,
         settings.focus || locked,
         settings.always_on_top,
@@ -352,9 +379,11 @@ fn sync_page_state(
         js_escape(&dl_root.to_string_lossy()),
         settings.download_ask_each_time,
         settings.download_organize_by_portal,
+        settings.download_auto_open,
         snippets.to_js_array(),
         vault.portals_to_js(),
         vault.chats_to_js(),
+        vault.local_files_to_js(),
         js_escape(vault.account_label()),
         v_msgs,
         v_files,
@@ -815,6 +844,7 @@ fn main() -> wry::Result<()> {
     let load_proxy = proxy.clone();
     let dl_proxy = proxy.clone();
     let pick_proxy = proxy.clone();
+    let zip_proxy = proxy.clone();
     let hello_proxy = proxy;
     let dl_ctx_cb = Arc::clone(&dl_ctx);
 
@@ -843,7 +873,7 @@ fn main() -> wry::Result<()> {
                 ctx.organize_by_portal,
                 dest_path,
             );
-            if ctx.ask_each_time {
+            if ctx.ask_each_time && !ctx.batch_silent {
                 if let Some(chosen) = downloads::pick_save_file_dialog(&default_target) {
                     if let Some(parent) = chosen.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -898,6 +928,11 @@ fn main() -> wry::Result<()> {
     let mut folder_pick_in_flight = false;
     let mut active_chat = String::new();
     let mut active_chat_is_group = false;
+    let mut open_next_armed: Option<Instant> = None;
+    let mut zip_batch_active = false;
+    let mut zip_batch_expected: usize = 0;
+    let mut zip_batch_label = String::new();
+    let mut zip_batch_files: Vec<PathBuf> = Vec::new();
     let mut last_toast_at = Instant::now() - Duration::from_secs(10);
     let mut last_vault_flush = Instant::now() - Duration::from_secs(10);
 
@@ -1032,35 +1067,80 @@ fn main() -> wry::Result<()> {
                     if success {
                         if let Some(path) = path_opt {
                             vault.record_downloaded_file(&active_chat, active_chat_is_group, &path);
-                            let name = path
-                                .file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "file".into());
-                            let folder = path
-                                .parent()
-                                .map(|p| p.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            show_download_toast(
-                                &webview,
-                                &format!("Unduhan berhasil disimpan: {name}"),
-                                &path,
-                            );
-                            if !locked {
-                                notify::dispatch_native_toast(
-                                    "Unduhan berhasil disimpan".into(),
-                                    format!("{name}\n{folder}"),
-                                    toast_icon_path.clone(),
-                                    settings.focus || in_call,
+
+                            if zip_batch_active {
+                                zip_batch_files.push(path);
+                                let got = zip_batch_files.len();
+                                show_toast(
+                                    &webview,
+                                    &format!("Mengunduh untuk ZIP ({got}/{zip_batch_expected})..."),
+                                );
+                                if got >= zip_batch_expected {
+                                    zip_batch_active = false;
+                                    if let Ok(mut ctx) = dl_ctx.lock() {
+                                        ctx.batch_silent = false;
+                                    }
+                                    let files = std::mem::take(&mut zip_batch_files);
+                                    let count = files.len();
+                                    let label = zip_batch_label.clone();
+                                    let dest_dir = downloads::effective_download_root(&settings);
+                                    let zp = zip_proxy.clone();
+                                    show_toast(&webview, &format!("Mengemas {count} file ke ZIP..."));
+                                    std::thread::spawn(move || {
+                                        let created =
+                                            downloads::create_zip_archive(&dest_dir, &label, &files);
+                                        let _ = zp.send_event(AppEvent::ZipBatchFinished(
+                                            created, count,
+                                        ));
+                                    });
+                                }
+                                sync_page_state(
+                                    &webview,
+                                    &settings,
+                                    &snippet_store,
+                                    &vault,
+                                    mini_mode,
+                                    locked,
+                                );
+                            } else {
+                                let should_open = settings.download_auto_open
+                                    || open_next_armed
+                                        .take()
+                                        .is_some_and(|t| t.elapsed() <= Duration::from_secs(25));
+                                if should_open {
+                                    downloads::open_file(&path);
+                                }
+                                let name = path
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "file".into());
+                                let folder = path
+                                    .parent()
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let toast_msg = if should_open {
+                                    format!("Membuka file: {name}")
+                                } else {
+                                    format!("Unduhan berhasil disimpan: {name}")
+                                };
+                                show_download_toast(&webview, &toast_msg, &path);
+                                if !locked {
+                                    notify::dispatch_native_toast(
+                                        "Unduhan berhasil disimpan".into(),
+                                        format!("{name}\n{folder}"),
+                                        toast_icon_path.clone(),
+                                        settings.focus || in_call,
+                                    );
+                                }
+                                sync_page_state(
+                                    &webview,
+                                    &settings,
+                                    &snippet_store,
+                                    &vault,
+                                    mini_mode,
+                                    locked,
                                 );
                             }
-                            sync_page_state(
-                                &webview,
-                                &settings,
-                                &snippet_store,
-                                &vault,
-                                mini_mode,
-                                locked,
-                            );
                         } else {
                             show_toast(&webview, "Unduhan berhasil disimpan");
                         }
@@ -1145,6 +1225,153 @@ fn main() -> wry::Result<()> {
                             "Unduhan disimpan langsung di folder utama"
                         },
                     );
+                }
+                AppEvent::ToggleDownloadAutoOpen => {
+                    settings.download_auto_open = !settings.download_auto_open;
+                    settings.save(&settings_path);
+                    sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
+                    show_toast(
+                        &webview,
+                        if settings.download_auto_open {
+                            "Buka file otomatis setelah unduh AKTIF"
+                        } else {
+                            "Buka file otomatis nonaktif (tetap bisa klik Buka Langsung)"
+                        },
+                    );
+                }
+                AppEvent::OpenNextDownload => {
+                    open_next_armed = Some(Instant::now());
+                    show_toast(&webview, "Mengunduh lalu membuka file langsung...");
+                }
+                AppEvent::ZipBatchStart(expected, label) => {
+                    zip_batch_active = true;
+                    zip_batch_expected = expected;
+                    zip_batch_label = if label.trim().is_empty() {
+                        active_chat.clone()
+                    } else {
+                        label
+                    };
+                    zip_batch_files.clear();
+                    if let Ok(mut ctx) = dl_ctx.lock() {
+                        ctx.batch_silent = true;
+                    }
+                    show_toast(
+                        &webview,
+                        &format!("Menyiapkan unduhan {expected} file untuk dikemas jadi ZIP..."),
+                    );
+                }
+                AppEvent::ZipBatchFinalize => {
+                    if zip_batch_active {
+                        zip_batch_active = false;
+                        if let Ok(mut ctx) = dl_ctx.lock() {
+                            ctx.batch_silent = false;
+                        }
+                        if zip_batch_files.is_empty() {
+                            show_toast(
+                                &webview,
+                                "Belum ada file yang selesai diunduh untuk dikemas ke ZIP",
+                            );
+                        } else {
+                            let files = std::mem::take(&mut zip_batch_files);
+                            let count = files.len();
+                            let label = zip_batch_label.clone();
+                            let dest_dir = downloads::effective_download_root(&settings);
+                            let zp = zip_proxy.clone();
+                            show_toast(&webview, &format!("Mengemas {count} file ke ZIP..."));
+                            std::thread::spawn(move || {
+                                let created =
+                                    downloads::create_zip_archive(&dest_dir, &label, &files);
+                                let _ = zp.send_event(AppEvent::ZipBatchFinished(created, count));
+                            });
+                        }
+                    }
+                }
+                AppEvent::ZipBatchFinished(zip_opt, count) => {
+                    if let Some(zip_path) = zip_opt {
+                        vault.record_downloaded_file(&active_chat, active_chat_is_group, &zip_path);
+                        let name = zip_path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "archive.zip".into());
+                        let folder = zip_path
+                            .parent()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        show_download_toast(
+                            &webview,
+                            &format!("ZIP siap ({count} file): {name}"),
+                            &zip_path,
+                        );
+                        if !locked {
+                            notify::dispatch_native_toast(
+                                format!("ZIP siap ({count} file)"),
+                                format!("{name}\n{folder}"),
+                                toast_icon_path.clone(),
+                                settings.focus || in_call,
+                            );
+                        }
+                        sync_page_state(
+                            &webview,
+                            &settings,
+                            &snippet_store,
+                            &vault,
+                            mini_mode,
+                            locked,
+                        );
+                    } else {
+                        show_toast(&webview, "Gagal membuat arsip ZIP");
+                    }
+                }
+                AppEvent::ExportSelectedText(chat, content) => {
+                    let root = downloads::effective_download_root(&settings);
+                    let chat_label = if chat.trim().is_empty() {
+                        &active_chat
+                    } else {
+                        chat.trim()
+                    };
+                    if let Some(txt_path) = downloads::save_text_export(&root, chat_label, &content) {
+                        vault.record_downloaded_file(chat_label, active_chat_is_group, &txt_path);
+                        let name = txt_path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "catatan.txt".into());
+                        show_download_toast(
+                            &webview,
+                            &format!("Catatan disimpan: {name}"),
+                            &txt_path,
+                        );
+                        sync_page_state(
+                            &webview,
+                            &settings,
+                            &snippet_store,
+                            &vault,
+                            mini_mode,
+                            locked,
+                        );
+                    } else {
+                        show_toast(&webview, "Gagal menyimpan file teks");
+                    }
+                }
+                AppEvent::SaveBookmark(chat, is_group, content) => {
+                    let chat_name = if chat.trim().is_empty() {
+                        active_chat.as_str()
+                    } else {
+                        chat.trim()
+                    };
+                    if vault.save_bookmark(chat_name, is_group || active_chat_is_group, &content) {
+                        sync_page_state(
+                            &webview,
+                            &settings,
+                            &snippet_store,
+                            &vault,
+                            mini_mode,
+                            locked,
+                        );
+                        show_toast(
+                            &webview,
+                            "Disimpan ke ⭐ Ditandai (bisa dicari lewat Cari Pintar)",
+                        );
+                    }
                 }
                 AppEvent::OpenLocalFile(path_str) => {
                     let p = PathBuf::from(&path_str);
@@ -1780,6 +2007,14 @@ mod tests {
         assert_eq!(
             parse_ipc_command("toggle_taskbar_flash"),
             Some(AppEvent::ToggleTaskbarFlash)
+        );
+        assert_eq!(
+            parse_ipc_command("zip_batch_start:4\tTim Proyek"),
+            Some(AppEvent::ZipBatchStart(4, "Tim Proyek".into()))
+        );
+        assert_eq!(
+            parse_ipc_command("open_next_download"),
+            Some(AppEvent::OpenNextDownload)
         );
         assert_eq!(parse_ipc_command("exec:cmd.exe"), None);
     }

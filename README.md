@@ -24,7 +24,7 @@
 
 ## Download (Windows x64)
 
-* **[Download WaDesktopRust-v0.7.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.7.0/WaDesktopRust-v0.7.0-win-x64.zip)** (~900 KB portable + installer package, no compilation required).
+* **[Download WaDesktopRust-v0.8.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.8.0/WaDesktopRust-v0.8.0-win-x64.zip)** (~900 KB portable + installer package, no compilation required).
 * [Browse All Releases](https://github.com/wahyunuriman999/rust-wa-desktop-/releases)
 
 Requires **Windows 10/11 (x64)** with **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and modern Windows 10).
@@ -42,6 +42,17 @@ Official WhatsApp desktop clients either carry heavy browser runtimes or lack de
 ---
 
 ## Key Features
+
+### Power-User Message & File Productivity
+* **`Ctrl+Click` & `Shift+Click` Multi-Select Messages**: Select multiple messages (or a continuous range with `Shift+Click`) to open a compact floating action bar directly above the composer:
+  * **Clean Copy (`Ctrl+Shift+C`)**: Copies multiple selected messages in clean chronological order—grouping consecutive bubbles from the same sender, preserving timestamps, and stripping UI clutter—with a 1-click toggle between **Clean (`Rapi`)** and **Plain Text (`Polos`)** modes.
+  * **Batch Download & Auto-ZIP (`📦 Unduh & ZIP`)**: Select multiple files or photos across messages and download them all straight into a single `.zip` archive in your Downloads folder.
+  * **Starred Local Bookmarks (`⭐ Tandai`)**: Save important selected messages permanently to your per-number Local Vault (searchable under `⭐ Ditandai` in Smart Search even after re-login).
+  * **1-Click `.TXT` Export (`📄 .TXT`)**: Export selected conversations directly to a clean UTF-8 `.txt` file.
+* **Open Files Directly from WhatsApp (`↗ Buka File` / `↗ Buka Langsung`)**:
+  * Files already downloaded appear with an instant **`↗ Buka File`** + **`📁`** pill directly on the chat bubble (opens immediately in Excel, Word, PDF viewer, etc. without re-downloading).
+  * Un-downloaded documents and photos show **`↗ Buka Langsung`** / **`↗ Buka Foto`** to download and launch directly in the default Windows app (plus an optional **Auto-Open After Download** toggle in Download Settings).
+* **Voice Note Speed (`Alt+[` / `Alt+]`)**, **Clean Plain-Text Paste (`Ctrl+Shift+V`)**, and **Jump to Latest (`Alt+Down`)**: Control voice note playback speed from `0.75x` up to `2.5x`, paste unformatted plain text cleanly, and snap to the newest messages from the keyboard.
 
 ### Chat Organization & Smart Search
 * **Categorize (Custom Chat & Group Folders)**: Group chats and groups into custom tabs (`Work`, `Campus`, `Family`, etc.) right under WhatsApp's search bar. Pick groups and unlimited pinned chats in one step, or use comma-separated auto-keywords.
@@ -70,6 +81,11 @@ Official WhatsApp desktop clients either carry heavy browser runtimes or lack de
 
 | Shortcut | Scope | Action |
 | :--- | :--- | :--- |
+| `Ctrl+Click` / `Shift+Click` | On messages | Multi-select messages (Clean Copy, Batch ZIP, Bookmark, `.TXT` export) |
+| `Ctrl+Shift+C` | In-app | Clean-copy all currently selected messages |
+| `Ctrl+Shift+V` | In composer | Paste clean unformatted plain text |
+| `Alt+[` / `Alt+]` | In-app | Slow down / speed up Voice Note playback (`0.75x`–`2.5x`) |
+| `Alt+Down` | In-app | Jump smoothly to the latest message |
 | `Ctrl+Shift+F` | In-app | Open / close Smart Search & Local Vault |
 | `Alt+1` .. `Alt+9` | In-app | Switch Categorize tab (`Alt+1` = All) |
 | `Alt+U` | In-app | Jump to next unread chat in active Categorize |

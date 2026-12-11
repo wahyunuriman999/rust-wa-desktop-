@@ -17,9 +17,11 @@
     downloadDir: '',
     downloadAsk: false,
     downloadOrganize: true,
+    downloadAutoOpen: false,
     snippets: [],
     portals: [],
     vaultChats: [],
+    localFiles: {},
     vaultAccount: 'Lokal',
     vaultMessages: 0,
     vaultFiles: 0,
@@ -35,6 +37,12 @@
   let lastIdbScanAt = 0;
   let jumpInFlight = false;
   let activeChatTitleInCat = '';
+  let selBarEl = null;
+  let selCopyMode = 'clean'; // 'clean' | 'plain'
+  let lastSelectedMsgEl = null;
+  let zipFinalizeTimer = null;
+  let vnSpeed = 1.0;
+  const selectedMsgMap = new Map(); // key -> Element
   const ingestedKeys = new Set();
 
   // Palette & core elements
@@ -1018,6 +1026,124 @@
     }
     #wad-lock-title { font-size: 18px; font-weight: 600; }
     #wad-lock-sub { font-size: 13px; color: var(--wad-muted); max-width: 340px; }
+
+    /* Ctrl+Click Multi-Select Highlight & Floating Action Bar */
+    .wad-msg-selected {
+      position: relative !important;
+      outline: 2px solid var(--wad-accent) !important;
+      outline-offset: -2px;
+      border-radius: 10px !important;
+      background: rgba(0, 168, 132, 0.11) !important;
+    }
+    .wad-msg-selected::before {
+      content: "✓";
+      position: absolute;
+      left: 6px;
+      top: 6px;
+      z-index: 8;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--wad-accent);
+      color: var(--wad-accent-text);
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    #wad-sel-bar {
+      position: fixed;
+      bottom: 74px;
+      right: 24px;
+      z-index: 2147483636;
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-width: min(680px, calc(100vw - 40px));
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: var(--wad-bg);
+      color: var(--wad-text);
+      border: 1px solid var(--wad-accent);
+      box-shadow: var(--wad-shadow);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 12.5px;
+    }
+    #wad-sel-bar.open { display: flex; }
+    .wad-sel-count {
+      font-weight: 600;
+      color: var(--wad-pill-active-text);
+      background: var(--wad-pill-active-bg);
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .wad-sel-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--wad-border);
+      background: var(--wad-surface);
+      color: var(--wad-text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .wad-sel-btn:hover {
+      border-color: var(--wad-accent);
+      color: var(--wad-accent);
+    }
+    .wad-sel-btn.primary {
+      background: var(--wad-accent);
+      border-color: var(--wad-accent);
+      color: var(--wad-accent-text);
+      font-weight: 600;
+    }
+    .wad-sel-btn.primary:hover { opacity: 0.92; color: var(--wad-accent-text); }
+
+    /* Inline Direct-Open Pill on Chat Documents & Photos */
+    .wad-open-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 4px;
+      padding: 2px;
+      font-family: "Segoe UI", system-ui, sans-serif;
+    }
+    .wad-open-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--wad-border);
+      background: var(--wad-bg);
+      color: var(--wad-text);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      opacity: 0.88;
+      transition: opacity 120ms ease, border-color 120ms ease, background 120ms ease;
+    }
+    .wad-open-pill.ready {
+      background: var(--wad-pill-active-bg);
+      color: var(--wad-pill-active-text);
+      border-color: transparent;
+    }
+    .wad-open-pill:hover {
+      opacity: 1;
+      border-color: var(--wad-accent);
+      color: var(--wad-accent);
+    }
   `;
 
   const syncTheme = () => {
@@ -1949,7 +2075,18 @@
     orgBtn.addEventListener('click', () => sendIpc('toggle_download_organize'));
     orgRow.append(orgLbl, orgBtn);
 
-    secDl.append(dlT, dlPath, dlBtns, askRow, orgRow);
+    const autoOpenRow = document.createElement('div');
+    autoOpenRow.className = 'wad-dlp-row';
+    const autoOpenLbl = document.createElement('span');
+    autoOpenLbl.textContent = 'Buka file otomatis setelah selesai unduh';
+    const autoOpenBtn = document.createElement('button');
+    autoOpenBtn.type = 'button';
+    autoOpenBtn.className = state.downloadAutoOpen ? 'wad-fchip active' : 'wad-fchip';
+    autoOpenBtn.textContent = state.downloadAutoOpen ? 'ON' : 'OFF';
+    autoOpenBtn.addEventListener('click', () => sendIpc('toggle_download_auto_open'));
+    autoOpenRow.append(autoOpenLbl, autoOpenBtn);
+
+    secDl.append(dlT, dlPath, dlBtns, askRow, orgRow, autoOpenRow);
 
     const secVault = document.createElement('div');
     secVault.className = 'wad-dlp-sec';
@@ -2755,6 +2892,7 @@
       voice: 'Voice Note',
       link: 'Link',
       file: 'File',
+      note: '⭐ Ditandai',
     };
 
     items.forEach((it) => {
@@ -2958,6 +3096,9 @@
           headerText.includes('info grup') ||
           headerText.includes('group info');
         if (chatTitle && (chatTitle !== lastActiveChat || isGroup !== lastActiveIsGroup)) {
+          if (chatTitle !== lastActiveChat && selectedMsgMap.size > 0) {
+            clearMessageSelection();
+          }
           lastActiveChat = chatTitle;
           lastActiveIsGroup = isGroup;
           sendIpc(`active_chat:${cleanField(chatTitle)}\t${isGroup ? '1' : '0'}`);
@@ -3192,6 +3333,21 @@
         pill: state.downloadOrganize ? 'ON' : 'OFF',
         pillOn: state.downloadOrganize,
         run: () => sendIpc('toggle_download_organize'),
+      },
+      {
+        title: 'Unduhan: Buka File Otomatis Setelah Unduh',
+        sub: 'Langsung buka PDF/Excel/Word/Foto di aplikasi default Windows begitu tersimpan',
+        pill: state.downloadAutoOpen ? 'ON' : 'OFF',
+        pillOn: state.downloadAutoOpen,
+        run: () => sendIpc('toggle_download_auto_open'),
+      },
+      {
+        title: 'Lihat Pesan ⭐ Ditandai (Bookmark Lokal)',
+        sub: 'Pilih pesan dengan Ctrl+Klik lalu klik ⭐ Tandai untuk menyimpan permanen',
+        run: () => {
+          closePalette();
+          openSmartSearch({ kind: 'note' });
+        },
       },
       {
         title: 'Buka Folder Unduhan Sekarang',
@@ -3495,6 +3651,7 @@
       ['video', 'Video'],
       ['voice', 'VN'],
       ['link', 'Link'],
+      ['note', '⭐ Ditandai'],
     ].forEach(([val, lbl]) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -3592,6 +3749,489 @@
 
     smartPanelEl.append(head, smartChipsEl, filters, smartListEl, smartFooterEl);
     document.body.appendChild(smartPanelEl);
+  };
+
+  // --- v0.8.0 Power-User Suite: Ctrl+Click Multi-Select, Clean Copy, Multi-Download ZIP, Direct File Open & VN Speed ---
+  const DOC_EXT_RE =
+    /[^\n\r]{1,120}\.(pdf|xlsx|xls|xlsm|csv|docx|doc|pptx|ppt|zip|rar|7z|txt|mp4|mp3|ogg|jpg|jpeg|png|webp)\b/i;
+
+  const getMainMessageRows = () => {
+    const main = document.getElementById('main');
+    if (!main) return [];
+    const list = Array.from(main.querySelectorAll('[data-id]')).filter(
+      (el) => el.querySelector('.message-in, .message-out, [data-pre-plain-text]') || el.classList.contains('message-in') || el.classList.contains('message-out')
+    );
+    if (list.length > 0) return list;
+    return Array.from(main.querySelectorAll('.message-in, .message-out'));
+  };
+
+  const findMessageRowFromTarget = (target) => {
+    const main = document.getElementById('main');
+    if (!main || !main.contains(target)) return null;
+    if (target.closest('header, footer, #wad-sel-bar, .wad-open-wrap')) return null;
+    const byId = target.closest('[data-id]');
+    if (byId && main.contains(byId)) return byId;
+    const byClass = target.closest('.message-in, .message-out');
+    return byClass && main.contains(byClass) ? byClass : null;
+  };
+
+  let wadMidSeq = 1;
+  const msgKeyOf = (el) => {
+    const did = el.getAttribute('data-id');
+    if (did) return did;
+    if (!el.dataset.wadMid) {
+      el.dataset.wadMid = `wadm_${wadMidSeq++}`;
+    }
+    return el.dataset.wadMid;
+  };
+
+  const extractBubbleFileName = (row) => {
+    const clone = row.cloneNode(true);
+    clone.querySelectorAll('.wad-open-wrap').forEach((n) => n.remove());
+    const text = cleanField(clone.innerText || '');
+    const m = text.match(DOC_EXT_RE);
+    if (m) return cleanField(m[0]);
+    const titleSpan = row.querySelector('span[title*="."]');
+    if (titleSpan) {
+      const t = cleanField(titleSpan.getAttribute('title') || '');
+      if (DOC_EXT_RE.test(t)) return t;
+    }
+    return '';
+  };
+
+  const extractBubbleInlineImage = (row) => {
+    const imgs = Array.from(row.querySelectorAll('img[src^="blob:"], img[src^="data:image"]'));
+    return imgs.find((img) => {
+      const r = img.getBoundingClientRect();
+      return Math.max(img.naturalWidth || 0, r.width) >= 110 && Math.max(img.naturalHeight || 0, r.height) >= 80;
+    }) || null;
+  };
+
+  const findDownloadTriggerInRow = (row) => {
+    const candidates = Array.from(row.querySelectorAll('button, [role="button"]')).filter(
+      (b) => !b.closest('.wad-open-wrap')
+    );
+    const byLabel = candidates.find((b) => {
+      const lbl = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.textContent || ''}`.toLowerCase();
+      return /unduh|download|simpan|save/.test(lbl);
+    });
+    if (byLabel) return byLabel;
+    const byIcon = candidates.find((b) =>
+      Boolean(b.querySelector('[data-icon*="download"], [data-icon*="doc"], svg'))
+    );
+    return byIcon || null;
+  };
+
+  const triggerBlobImageDownload = async (imgEl, index) => {
+    try {
+      const src = imgEl.getAttribute('src');
+      if (!src) return false;
+      const res = await fetch(src);
+      const blob = await res.blob();
+      const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `WhatsApp_Foto_${String(index).padStart(2, '0')}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const extractMessageData = (row) => {
+    const preEl = row.querySelector('[data-pre-plain-text]');
+    const pre = preEl ? preEl.getAttribute('data-pre-plain-text') || '' : '';
+    const parsed = parsePrePlainDate(pre);
+    const isOut = Boolean(row.classList.contains('message-out') || row.querySelector('.message-out'));
+    const sender = parsed
+      ? parsed.sender
+      : isOut
+        ? 'Anda'
+        : lastActiveChat || 'Pengirim';
+    const timeHm = (parsed && parsed.timeHm) || '';
+    const dateShort =
+      parsed && parsed.dateYmd
+        ? `${parsed.dateYmd.slice(8, 10)}/${parsed.dateYmd.slice(5, 7)}`
+        : '';
+
+    const selectableParts = Array.from(row.querySelectorAll('.selectable-text'))
+      .filter((el) => !el.closest('.wad-open-wrap'))
+      .map((el) => stripBidi(el.innerText || '').trim())
+      .filter(Boolean);
+
+    let body = selectableParts.join('\n').trim();
+    const fileName = extractBubbleFileName(row);
+    const hasImg = Boolean(extractBubbleInlineImage(row));
+
+    if (!body) {
+      const clone = row.cloneNode(true);
+      clone.querySelectorAll('.wad-open-wrap').forEach((n) => n.remove());
+      body = stripBidi(clone.innerText || '')
+        .replace(/\b\d{1,2}[:.]\d{2}\s*$/gm, '')
+        .trim();
+    }
+
+    return {
+      sender,
+      dateShort,
+      timeHm,
+      body,
+      fileName,
+      hasImg,
+      hasDownloadable: Boolean(fileName || hasImg || findDownloadTriggerInRow(row)),
+    };
+  };
+
+  const getOrderedSelectedRows = () => {
+    const all = getMainMessageRows();
+    const ordered = [];
+    for (const row of all) {
+      const k = msgKeyOf(row);
+      if (selectedMsgMap.has(k)) {
+        ordered.push(row);
+      }
+    }
+    return ordered;
+  };
+
+  const formatSelectedMessages = (mode) => {
+    const rows = getOrderedSelectedRows();
+    if (rows.length === 0) return '';
+    const items = rows.map(extractMessageData);
+
+    if (mode === 'plain') {
+      return items
+        .map((it) => {
+          const line = it.body || (it.fileName ? `[File: ${it.fileName}]` : it.hasImg ? '[Foto]' : '');
+          return line.trim();
+        })
+        .filter(Boolean)
+        .join('\n\n');
+    }
+
+    // "Rapi" mode: merges consecutive messages from the same sender cleanly.
+    const blocks = [];
+    let lastSender = '';
+    for (const it of items) {
+      const stamp = [it.dateShort, it.timeHm].filter(Boolean).join(' ');
+      let text = it.body;
+      if (it.fileName && !text.toLowerCase().includes(it.fileName.toLowerCase())) {
+        text = text ? `${text}\n[File: ${it.fileName}]` : `[File: ${it.fileName}]`;
+      } else if (!text && it.hasImg) {
+        text = '[Foto]';
+      }
+      if (!text) continue;
+
+      if (it.sender === lastSender && blocks.length > 0) {
+        blocks[blocks.length - 1] += `\n${text}`;
+      } else {
+        const header = stamp ? `[${stamp}] ${it.sender}:` : `${it.sender}:`;
+        blocks.push(`${header}\n${text}`);
+        lastSender = it.sender;
+      }
+    }
+    return blocks.join('\n\n');
+  };
+
+  const clearMessageSelection = () => {
+    for (const el of selectedMsgMap.values()) {
+      el.classList.remove('wad-msg-selected');
+    }
+    selectedMsgMap.clear();
+    lastSelectedMsgEl = null;
+    renderSelectionBar();
+  };
+
+  const copySelectedMessagesClean = () => {
+    const text = formatSelectedMessages(selCopyMode);
+    if (!text) {
+      showToast('Tidak ada teks yang bisa disalin dari pesan terpilih');
+      return;
+    }
+    const done = () => {
+      const count = selectedMsgMap.size;
+      showToast(
+        selCopyMode === 'plain'
+          ? `${count} pesan disalin (teks polos rapi)`
+          : `${count} pesan disalin rapi dengan pengirim & waktu`
+      );
+      clearMessageSelection();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .then(done)
+        .catch(() => {
+          fallbackCopyText(text);
+          done();
+        });
+    } else {
+      fallbackCopyText(text);
+      done();
+    }
+  };
+
+  const fallbackCopyText = (text) => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+    } catch (_) {}
+    ta.remove();
+  };
+
+  const downloadSelectedAsZip = () => {
+    const rows = getOrderedSelectedRows();
+    const tasks = [];
+    rows.forEach((row) => {
+      const fileName = extractBubbleFileName(row);
+      const img = extractBubbleInlineImage(row);
+      const dlBtn = findDownloadTriggerInRow(row);
+      if (fileName && dlBtn) {
+        tasks.push({ type: 'doc', btn: dlBtn, name: fileName });
+      } else if (img) {
+        tasks.push({ type: 'img', img });
+      } else if (dlBtn) {
+        tasks.push({ type: 'doc', btn: dlBtn, name: '' });
+      }
+    });
+
+    if (tasks.length === 0) {
+      showToast('Tidak ada file/foto di pesan terpilih — gunakan Salin Rapi atau .TXT');
+      return;
+    }
+
+    const label = `${lastActiveChat || 'WhatsApp'}_Files`;
+    sendIpc(`zip_batch_start:${tasks.length}\t${cleanField(label)}`);
+
+    tasks.forEach((task, idx) => {
+      setTimeout(() => {
+        if (task.type === 'doc') {
+          fireFullClick(task.btn);
+        } else if (task.type === 'img') {
+          triggerBlobImageDownload(task.img, idx + 1);
+        }
+      }, idx * 550);
+    });
+
+    clearTimeout(zipFinalizeTimer);
+    zipFinalizeTimer = setTimeout(() => {
+      sendIpc('zip_batch_finalize');
+    }, tasks.length * 950 + 5500);
+
+    clearMessageSelection();
+  };
+
+  const exportSelectedAsTxt = () => {
+    const text = formatSelectedMessages(selCopyMode);
+    if (!text) return;
+    const escaped = text.replace(/\r/g, '').replace(/\t/g, ' ').replace(/\n/g, '\\n');
+    sendIpc(`export_text:${cleanField(lastActiveChat || 'WhatsApp')}\t${escaped}`);
+    clearMessageSelection();
+  };
+
+  const bookmarkSelectedMessages = () => {
+    const text = formatSelectedMessages('clean');
+    if (!text) return;
+    const escaped = text.replace(/\r/g, '').replace(/\t/g, ' ').replace(/\n/g, '\\n');
+    sendIpc(
+      `save_bookmark:${cleanField(lastActiveChat || 'Catatan')}\t${lastActiveIsGroup ? '1' : '0'}\t${escaped}`
+    );
+    clearMessageSelection();
+  };
+
+  const renderSelectionBar = () => {
+    if (!selBarEl) return;
+    const rows = getOrderedSelectedRows();
+    if (rows.length === 0) {
+      selBarEl.classList.remove('open');
+      return;
+    }
+
+    let downloadableCount = 0;
+    rows.forEach((r) => {
+      if (extractBubbleFileName(r) || extractBubbleInlineImage(r) || findDownloadTriggerInRow(r)) {
+        downloadableCount += 1;
+      }
+    });
+
+    selBarEl.textContent = '';
+    const countPill = document.createElement('span');
+    countPill.className = 'wad-sel-count';
+    countPill.textContent =
+      downloadableCount > 0
+        ? `${rows.length} dipilih · ${downloadableCount} file`
+        : `${rows.length} pesan dipilih`;
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'wad-sel-btn primary';
+    copyBtn.title = 'Salin semua pesan terpilih dengan format rapi (Ctrl+Shift+C)';
+    copyBtn.textContent = selCopyMode === 'plain' ? '📋 Salin Teks' : '📋 Salin Rapi';
+    copyBtn.addEventListener('click', copySelectedMessagesClean);
+
+    const modeBtn = document.createElement('button');
+    modeBtn.type = 'button';
+    modeBtn.className = 'wad-sel-btn';
+    modeBtn.title = 'Ganti gaya salin: Rapi (pengirim + waktu) atau Teks Polos saja';
+    modeBtn.textContent = selCopyMode === 'plain' ? 'Mode: Polos' : 'Mode: Rapi';
+    modeBtn.addEventListener('click', () => {
+      selCopyMode = selCopyMode === 'plain' ? 'clean' : 'plain';
+      renderSelectionBar();
+    });
+
+    const zipBtn = document.createElement('button');
+    zipBtn.type = 'button';
+    zipBtn.className = downloadableCount > 0 ? 'wad-sel-btn primary' : 'wad-sel-btn';
+    zipBtn.title = 'Unduh semua file/foto terpilih dan kemas otomatis menjadi 1 file ZIP';
+    zipBtn.textContent = downloadableCount > 0 ? `📦 Unduh & ZIP (${downloadableCount})` : '📦 Unduh & ZIP';
+    zipBtn.addEventListener('click', downloadSelectedAsZip);
+
+    const starBtn = document.createElement('button');
+    starBtn.type = 'button';
+    starBtn.className = 'wad-sel-btn';
+    starBtn.title = 'Simpan ke ⭐ Ditandai di Brankas Lokal (tahan logout)';
+    starBtn.textContent = '⭐ Tandai';
+    starBtn.addEventListener('click', bookmarkSelectedMessages);
+
+    const txtBtn = document.createElement('button');
+    txtBtn.type = 'button';
+    txtBtn.className = 'wad-sel-btn';
+    txtBtn.title = 'Simpan pesan terpilih menjadi file .TXT di folder unduhan';
+    txtBtn.textContent = '📄 .TXT';
+    txtBtn.addEventListener('click', exportSelectedAsTxt);
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'wad-del';
+    cancelBtn.title = 'Batalkan pilihan (Esc)';
+    cancelBtn.textContent = '×';
+    cancelBtn.addEventListener('click', clearMessageSelection);
+
+    selBarEl.append(countPill, copyBtn, modeBtn, zipBtn, starBtn, txtBtn, cancelBtn);
+    selBarEl.classList.add('open');
+  };
+
+  // --- Direct File Open Pill right on Document & Photo Bubbles inside #main ---
+  const decorateMainFileBubbles = () => {
+    if (state.locked) return;
+    const rows = getMainMessageRows();
+    const localMap = state.localFiles || {};
+
+    for (const row of rows) {
+      const fileName = extractBubbleFileName(row);
+      const img = !fileName ? extractBubbleInlineImage(row) : null;
+      if (!fileName && !img) continue;
+
+      const localPath = fileName ? localMap[fileName.toLowerCase()] || '' : '';
+      const desiredState = localPath ? `ready:${localPath}` : fileName ? `dl:${fileName}` : 'img';
+      const existing = row.querySelector('.wad-open-wrap');
+      if (existing && existing.dataset.wadState === desiredState) continue;
+      if (existing) existing.remove();
+
+      const host =
+        row.querySelector('.copyable-text') ||
+        row.querySelector('.message-in > div, .message-out > div') ||
+        row;
+      if (!host) continue;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'wad-open-wrap';
+      wrap.dataset.wadState = desiredState;
+
+      if (localPath) {
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'wad-open-pill ready';
+        openBtn.title = `Buka langsung dari disk: ${localPath}`;
+        openBtn.textContent = '↗ Buka File';
+        openBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendIpc(`open_file:${localPath}`);
+        });
+
+        const dirBtn = document.createElement('button');
+        dirBtn.type = 'button';
+        dirBtn.className = 'wad-open-pill';
+        dirBtn.title = 'Tampilkan file di Windows Explorer';
+        dirBtn.textContent = '📁';
+        dirBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendIpc(`reveal_file:${localPath}`);
+        });
+        wrap.append(openBtn, dirBtn);
+      } else if (fileName) {
+        const dlBtn = findDownloadTriggerInRow(row);
+        if (!dlBtn) continue;
+        const directBtn = document.createElement('button');
+        directBtn.type = 'button';
+        directBtn.className = 'wad-open-pill';
+        directBtn.title = `Unduh & langsung buka "${fileName}" di aplikasi Windows`;
+        directBtn.textContent = '↗ Buka Langsung';
+        directBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendIpc('open_next_download');
+          fireFullClick(dlBtn);
+        });
+        wrap.appendChild(directBtn);
+      } else if (img) {
+        const openImgBtn = document.createElement('button');
+        openImgBtn.type = 'button';
+        openImgBtn.className = 'wad-open-pill';
+        openImgBtn.title = 'Buka foto langsung di Windows Photos (untuk zoom & cetak)';
+        openImgBtn.textContent = '↗ Buka Foto';
+        openImgBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendIpc('open_next_download');
+          triggerBlobImageDownload(img, Date.now() % 99);
+        });
+        wrap.appendChild(openImgBtn);
+      }
+
+      host.appendChild(wrap);
+    }
+  };
+
+  // --- Voice Note Speed Controller (Alt+] faster / Alt+[ slower) ---
+  const adjustVoiceNoteSpeed = (delta) => {
+    const steps = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
+    let idx = steps.findIndex((s) => Math.abs(s - vnSpeed) < 0.05);
+    if (idx < 0) idx = 1;
+    idx = Math.max(0, Math.min(steps.length - 1, idx + delta));
+    vnSpeed = steps[idx];
+    document.querySelectorAll('audio').forEach((a) => {
+      try {
+        a.playbackRate = vnSpeed;
+      } catch (_) {}
+    });
+    showToast(`Kecepatan Voice Note: ${vnSpeed}x (Alt+[ / Alt+])`);
+  };
+
+  const scrollMainToBottom = () => {
+    const main = document.getElementById('main');
+    if (!main) return;
+    const downBtn = main.querySelector('button[aria-label*="Gulir ke bawah"], button[aria-label*="Scroll to bottom"]');
+    if (downBtn) {
+      fireFullClick(downBtn);
+      return;
+    }
+    const scroller = Array.from(main.querySelectorAll('div')).find(
+      (d) => d.scrollHeight > d.clientHeight + 120 && getComputedStyle(d).overflowY !== 'hidden'
+    );
+    if (scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
   };
 
   const ensureUi = () => {
@@ -3711,6 +4351,64 @@
     toastEl.id = 'wad-toast';
     document.body.appendChild(toastEl);
 
+    selBarEl = document.createElement('div');
+    selBarEl.id = 'wad-sel-bar';
+    document.body.appendChild(selBarEl);
+
+    // Ctrl+Click (toggle) & Shift+Click (range) multi-select on message bubbles inside #main
+    document.addEventListener(
+      'click',
+      (ev) => {
+        if (ev.altKey || (!ev.ctrlKey && !ev.shiftKey)) return;
+        const row = findMessageRowFromTarget(ev.target);
+        if (!row) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+
+        if (ev.shiftKey && lastSelectedMsgEl && document.contains(lastSelectedMsgEl)) {
+          const all = getMainMessageRows();
+          const a = all.indexOf(lastSelectedMsgEl);
+          const b = all.indexOf(row);
+          if (a !== -1 && b !== -1) {
+            const [start, end] = a <= b ? [a, b] : [b, a];
+            for (let i = start; i <= end; i += 1) {
+              const r = all[i];
+              selectedMsgMap.set(msgKeyOf(r), r);
+              r.classList.add('wad-msg-selected');
+            }
+            lastSelectedMsgEl = row;
+            renderSelectionBar();
+            return;
+          }
+        }
+
+        const key = msgKeyOf(row);
+        if (selectedMsgMap.has(key)) {
+          selectedMsgMap.delete(key);
+          row.classList.remove('wad-msg-selected');
+        } else {
+          selectedMsgMap.set(key, row);
+          row.classList.add('wad-msg-selected');
+          lastSelectedMsgEl = row;
+        }
+        renderSelectionBar();
+      },
+      true
+    );
+
+    // Apply preferred Voice Note playback speed automatically whenever an audio element plays.
+    document.addEventListener(
+      'play',
+      (ev) => {
+        if (ev.target && ev.target.tagName === 'AUDIO' && vnSpeed !== 1.0) {
+          try {
+            ev.target.playbackRate = vnSpeed;
+          } catch (_) {}
+        }
+      },
+      true
+    );
+
     ctxMenuEl = document.createElement('div');
     ctxMenuEl.id = 'wad-ctx-menu';
     document.body.appendChild(ctxMenuEl);
@@ -3787,6 +4485,7 @@
       mountNativeSidebarHooks();
       syncPaneSideDecorations();
       detectAccountAndActiveChat();
+      decorateMainFileBubbles();
     }, 900);
     setInterval(passiveDomVaultScan, 2500);
     setInterval(() => scanWhatsAppIndexedDb(false), 25000);
@@ -3801,6 +4500,38 @@
   document.addEventListener(
     'keydown',
     (ev) => {
+      if (ev.key === 'Escape' && selectedMsgMap.size > 0) {
+        ev.preventDefault();
+        clearMessageSelection();
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'c' && selectedMsgMap.size > 0) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        copySelectedMessagesClean();
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'v') {
+        const composer =
+          document.querySelector('footer div[contenteditable="true"][role="textbox"]') ||
+          document.querySelector('footer div[contenteditable="true"]');
+        if (composer && (document.activeElement === composer || composer.contains(document.activeElement))) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (navigator.clipboard && navigator.clipboard.readText) {
+            navigator.clipboard
+              .readText()
+              .then((txt) => {
+                if (txt) {
+                  document.execCommand('insertText', false, txt.replace(/\r\n/g, '\n'));
+                  showToast('Teks polos ditempel bersih');
+                }
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+      }
       if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -3831,6 +4562,21 @@
           jumpToNextUnreadInActiveCat();
           return;
         }
+        if (ev.key === ']') {
+          ev.preventDefault();
+          adjustVoiceNoteSpeed(1);
+          return;
+        }
+        if (ev.key === '[') {
+          ev.preventDefault();
+          adjustVoiceNoteSpeed(-1);
+          return;
+        }
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          scrollMainToBottom();
+          return;
+        }
       }
       if (ev.ctrlKey && !ev.altKey) {
         if (ev.key === '=' || ev.key === '+') {
@@ -3859,6 +4605,7 @@
       renderCategorizeBar();
       renderCategorizeListOverlay();
       refreshSmartFilterHighlights();
+      decorateMainFileBubbles();
       if (dlVaultPopoverEl && dlVaultPopoverEl.classList.contains('open')) {
         renderDlVaultPopover();
       }

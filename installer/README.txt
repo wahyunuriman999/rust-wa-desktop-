@@ -1,4 +1,4 @@
-WhatsApp Desktop (Rust + Native WebView2) - v0.7.0 (Windows x64)
+WhatsApp Desktop (Rust + Native WebView2) - v0.8.0 (Windows x64)
 ====================================================================
 
 CARA INSTALL
@@ -7,7 +7,10 @@ CARA INSTALL
 3. Shortcut "WhatsApp Desktop" dibuat di Desktop & Start Menu dengan ikon WA x Rust.
 4. Protokol "whatsapp://" otomatis terdaftar dan aplikasi siap di system tray setiap Windows menyala.
 
-FITUR UTAMA v0.7.0 (OPEN SOURCE EDITION)
+FITUR UTAMA v0.8.0 (POWER-USER PLUS + OPEN SOURCE)
+- Ctrl+Klik / Shift+Klik Pilih Banyak Pesan: Salin Rapi banyak pesan (mode Rapi / Polos, Ctrl+Shift+C), Unduh Banyak File & Otomatis Jadi ZIP, Tandai Pesan Penting (⭐ Ditandai), dan Ekspor cepat ke .TXT.
+- Buka File Langsung dari Chat WA: tombol "↗ Buka File" untuk dokumen yang sudah ada di disk, "↗ Buka Langsung" / "↗ Buka Foto" untuk unduh lalu langsung buka di aplikasi Windows, plus opsi Buka Otomatis Setelah Unduh.
+- Shortcut Plus: Kecepatan Voice Note (Alt+[ / Alt+], 0.75x-2.5x), Tempel Teks Polos (Ctrl+Shift+V), dan Lompat ke Pesan Terbaru (Alt+Down).
 - Categorize Pengelompokan Grup & Chat: klik "+ Categorize" langsung pilih grup/chat & Pin tanpa batas dalam 1 langkah, dilengkapi aturan kata kunci otomatis, tombol keluarkan cepat (x), Mute per Categorize, Rak File, dan Lompat Unread (Alt+U).
 - Cari Pintar (Ctrl+Shift+F / tombol "Pintar" di search bar): filter Jenis File (PDF, Excel, Word, PPT, Foto, Video, VN, Link), Rentang Tanggal, Grup/Personal, Categorize, Pengirim, serta bahasa santai.
 - Brankas Lokal per Nomor WA: data Categorize, daftar chat, indeks pencarian, dan catatan file unduhan tersimpan lokal terpisah per nomor sehingga tetap utuh saat logout & login ulang di nomor yang sama.

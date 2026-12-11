@@ -20,6 +20,7 @@ pub struct Settings {
     pub download_dir: Option<String>,
     pub download_ask_each_time: bool,
     pub download_organize_by_portal: bool,
+    pub download_auto_open: bool,
     pub taskbar_flash: bool,
     pub window: Option<WindowGeometry>,
 }
@@ -41,6 +42,7 @@ impl Default for Settings {
             download_dir: None,
             download_ask_each_time: false,
             download_organize_by_portal: true,
+            download_auto_open: false,
             taskbar_flash: false,
             window: None,
         }
@@ -100,6 +102,7 @@ impl Settings {
                 }
                 "download_ask_each_time" => settings.download_ask_each_time = value == "1",
                 "download_organize_by_portal" => settings.download_organize_by_portal = value == "1",
+                "download_auto_open" => settings.download_auto_open = value == "1",
                 "taskbar_flash" => settings.taskbar_flash = value == "1",
                 "window.x" => x = value.parse::<i32>().ok(),
                 "window.y" => y = value.parse::<i32>().ok(),
@@ -133,7 +136,7 @@ impl Settings {
             .unwrap_or("")
             .replace(['\r', '\n'], "");
         let mut out = format!(
-            "privacy={}\nfocus={}\nalways_on_top={}\ncapture_shield={}\napp_lock={}\nzoom_percent={}\ndownload_dir={}\ndownload_ask_each_time={}\ndownload_organize_by_portal={}\ntaskbar_flash={}\n",
+            "privacy={}\nfocus={}\nalways_on_top={}\ncapture_shield={}\napp_lock={}\nzoom_percent={}\ndownload_dir={}\ndownload_ask_each_time={}\ndownload_organize_by_portal={}\ndownload_auto_open={}\ntaskbar_flash={}\n",
             flag(self.privacy),
             flag(self.focus),
             flag(self.always_on_top),
@@ -143,6 +146,7 @@ impl Settings {
             clean_dir,
             flag(self.download_ask_each_time),
             flag(self.download_organize_by_portal),
+            flag(self.download_auto_open),
             flag(self.taskbar_flash),
         );
         if let Some(g) = self.window {
@@ -175,6 +179,7 @@ mod tests {
             download_dir: Some("D:\\Arsip\\WhatsApp".into()),
             download_ask_each_time: true,
             download_organize_by_portal: false,
+            download_auto_open: true,
             taskbar_flash: true,
             window: Some(WindowGeometry {
                 x: -8,

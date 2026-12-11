@@ -9,6 +9,7 @@ pub struct DownloadContext {
     pub root_dir: PathBuf,
     pub ask_each_time: bool,
     pub organize_by_portal: bool,
+    pub batch_silent: bool,
     pub active_chat: Option<String>,
     pub active_portal: Option<String>,
 }
@@ -19,6 +20,7 @@ impl DownloadContext {
             root_dir: effective_download_root(settings),
             ask_each_time: settings.download_ask_each_time,
             organize_by_portal: settings.download_organize_by_portal,
+            batch_silent: false,
             active_chat: None,
             active_portal: None,
         }
@@ -243,6 +245,93 @@ pub fn reveal_in_explorer(path: &Path) {
     }
 }
 
+/// Packs multiple downloaded files into a single collision-safe ZIP archive using
+/// Windows PowerShell `Compress-Archive` so zero extra crates are needed.
+pub fn create_zip_archive(dest_dir: &Path, label: &str, files: &[PathBuf]) -> Option<PathBuf> {
+    let existing: Vec<&PathBuf> = files.iter().filter(|p| p.exists()).collect();
+    if existing.is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(dest_dir);
+    let clean_label = sanitize_folder_name(label);
+    let base = if clean_label.is_empty() {
+        "WhatsApp_Files".to_string()
+    } else {
+        clean_label
+    };
+    let zip_target = unique_download_path(dest_dir, Path::new(&format!("{base}.zip")));
+
+    let joined_paths = existing
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$files = ($env:WAD_ZIP_FILES -split "`n") | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+if (-not $files -or $files.Count -eq 0) { exit 1 }
+$stage = Join-Path $env:TEMP ("wad_zip_" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+try {
+    $seen = @{}
+    foreach ($f in $files) {
+        $name = [System.IO.Path]::GetFileName($f)
+        $destName = $name
+        if ($seen.ContainsKey($name.ToLowerInvariant())) {
+            $idx = $seen[$name.ToLowerInvariant()]
+            $seen[$name.ToLowerInvariant()] = $idx + 1
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($name)
+            $ext = [System.IO.Path]::GetExtension($name)
+            $destName = "$stem ($idx)$ext"
+        } else {
+            $seen[$name.ToLowerInvariant()] = 1
+        }
+        Copy-Item -LiteralPath $f -Destination (Join-Path $stage $destName) -Force
+    }
+    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $env:WAD_ZIP_OUT -CompressionLevel Optimal -Force
+} finally {
+    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+}
+"#;
+    let status = Command::new("powershell")
+        .env("WAD_ZIP_FILES", joined_paths)
+        .env("WAD_ZIP_OUT", &zip_target)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .status()
+        .ok()?;
+
+    if status.success() && zip_target.exists() {
+        Some(zip_target)
+    } else {
+        None
+    }
+}
+
+/// Saves formatted selected messages as a clean UTF-8 `.txt` file without overwriting existing exports.
+pub fn save_text_export(dest_dir: &Path, chat_name: &str, content: &str) -> Option<PathBuf> {
+    if content.trim().is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(dest_dir);
+    let clean = sanitize_folder_name(chat_name);
+    let base = if clean.is_empty() {
+        "Catatan_WhatsApp".to_string()
+    } else {
+        format!("Catatan_{clean}")
+    };
+    let target = unique_download_path(dest_dir, Path::new(&format!("{base}.txt")));
+    std::fs::write(&target, content.as_bytes()).ok()?;
+    Some(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +381,29 @@ mod tests {
             Path::new("Slip.pdf"),
         );
         assert_eq!(flat, root.join("Slip.pdf"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn creates_real_zip_from_multiple_files_and_exports_text() {
+        let root = std::env::temp_dir().join("wad_test_zip_export_v8");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&root);
+
+        let f1 = root.join("Laporan.xlsx");
+        let f2 = root.join("Foto.jpg");
+        std::fs::write(&f1, b"excel-bytes").unwrap();
+        std::fs::write(&f2, b"jpg-bytes").unwrap();
+
+        let zip = create_zip_archive(&root, "Tim Proyek", &[f1, f2]).expect("zip created");
+        assert!(zip.exists());
+        assert_eq!(zip.extension().and_then(|s| s.to_str()), Some("zip"));
+        assert!(std::fs::metadata(&zip).unwrap().len() > 22);
+
+        let txt = save_text_export(&root, "Tim Proyek", "[10:00] Budi: Halo").expect("txt saved");
+        assert!(txt.exists());
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "[10:00] Budi: Halo");
 
         let _ = std::fs::remove_dir_all(&root);
     }

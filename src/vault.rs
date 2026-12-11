@@ -16,6 +16,7 @@ pub enum AttachmentKind {
     Voice,
     Link,
     File,
+    Note,
 }
 
 impl AttachmentKind {
@@ -31,6 +32,7 @@ impl AttachmentKind {
             Self::Voice => "voice",
             Self::Link => "link",
             Self::File => "file",
+            Self::Note => "note",
         }
     }
 
@@ -45,12 +47,13 @@ impl AttachmentKind {
             "voice" | "vn" | "audio" => Self::Voice,
             "link" | "url" => Self::Link,
             "file" | "docfile" | "dokumen" => Self::File,
+            "note" | "starred" | "bookmark" | "ditandai" => Self::Note,
             _ => Self::Text,
         }
     }
 
     pub fn is_file_like(self) -> bool {
-        !matches!(self, Self::Text)
+        !matches!(self, Self::Text | Self::Note)
     }
 }
 
@@ -728,6 +731,73 @@ impl Vault {
         self.flush_records();
     }
 
+    /// Saves a user-bookmarked message/selection into the per-number Local Vault so it
+    /// appears under "Ditandai" in Smart Search and survives logout/re-login.
+    pub fn save_bookmark(&mut self, chat: &str, is_group: bool, content: &str) -> bool {
+        let clean_text = strip_bidi(content).trim().to_string();
+        if clean_text.is_empty() {
+            return false;
+        }
+        let clean_chat = strip_bidi(chat).trim().to_string();
+        let chat_name = if clean_chat.is_empty() || is_junk_chat_name(&clean_chat) {
+            "Catatan Tersimpan".to_string()
+        } else {
+            clean_chat
+        };
+        let date_ymd = today_ymd();
+        let time_hm = now_hm();
+        let id = compute_record_id(&chat_name, "Ditandai", &date_ymd, "note", &clean_text);
+        let rec = VaultRecord {
+            id,
+            chat: chat_name,
+            is_group,
+            sender: "⭐ Ditandai".into(),
+            text: truncate_chars(&clean_text, 420),
+            date_ymd,
+            time_hm,
+            kind: AttachmentKind::Note,
+            file_name: String::new(),
+            local_path: String::new(),
+        };
+        let inserted = self.upsert_record_inner(rec);
+        self.flush_records();
+        inserted
+    }
+
+    /// Emits a JS object mapping lowercase downloaded filenames to existing disk paths
+    /// so document bubbles inside WhatsApp Web can open files in 1 click without re-downloading.
+    pub fn local_files_to_js(&self) -> String {
+        let mut seen = HashSet::new();
+        let mut out = String::from("{");
+        let mut count = 0usize;
+        for r in self.records.iter().rev() {
+            if count >= 250 {
+                break;
+            }
+            if r.local_path.is_empty() || r.file_name.is_empty() {
+                continue;
+            }
+            let key = r.file_name.trim().to_ascii_lowercase();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if !Path::new(&r.local_path).exists() {
+                continue;
+            }
+            if count > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "\"{}\":\"{}\"",
+                js_escape(&key),
+                js_escape(&r.local_path),
+            ));
+            count += 1;
+        }
+        out.push('}');
+        out
+    }
+
     fn upsert_record_inner(&mut self, rec: VaultRecord) -> bool {
         if let Some(&idx) = self.record_index.get(&rec.id) {
             let existing = &mut self.records[idx];
@@ -921,6 +991,7 @@ impl Vault {
                     "video" | "mp4" => Some(("video", "File: Video")),
                     "vn" | "voice" | "audio" => Some(("voice", "File: Voice Note")),
                     "link" | "tautan" | "url" => Some(("link", "Tipe: Link")),
+                    "ditandai" | "bookmark" | "star" | "catatan" => Some(("note", "⭐ Ditandai")),
                     "file" | "dokumen" => Some(("files", "Semua File")),
                     _ => None,
                 };
@@ -1579,6 +1650,13 @@ mod tests {
         let cat = v.portals.iter().find(|p| p.id == created_id).unwrap();
         assert_eq!(cat.chats.len(), 2);
         assert!(cat.is_pinned("Grup Proyek A"));
+
+        // Bookmark / Starred note persistence & Smart Search filter
+        assert!(v.save_bookmark("Tim Proyek", true, "Rekening kantor BCA 123456"));
+        let q_note = v.parse_smart_query("", "note", "", "", "", "", "", (2026, 12, 8));
+        let res_note = v.search(&q_note, 20);
+        assert_eq!(res_note.len(), 1);
+        assert!(res_note[0].text.contains("BCA 123456"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

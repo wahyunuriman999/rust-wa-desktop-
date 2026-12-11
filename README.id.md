@@ -16,12 +16,23 @@
 
 ## Download Langsung (Windows x64)
 
-* **[Download WaDesktopRust-v0.7.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.7.0/WaDesktopRust-v0.7.0-win-x64.zip)** — Paket siap pakai, ekstrak lalu klik dua kali **`Install.bat`**.
+* **[Download WaDesktopRust-v0.8.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.8.0/WaDesktopRust-v0.8.0-win-x64.zip)** — Paket siap pakai, ekstrak lalu klik dua kali **`Install.bat`**.
 * [Lihat Semua Release](https://github.com/wahyunuriman999/rust-wa-desktop-/releases)
 
 ---
 
 ## Fitur Utama
+
+### Produktivitas Pesan & File Harian (Fitur Plus)
+* **`Ctrl+Klik` & `Shift+Klik` Pilih Banyak Pesan**: Pilih beberapa pesan sekaligus (atau rentang pesan dengan `Shift+Klik`) untuk memunculkan bar aksi ringkas di atas kotak ketik:
+  * **Salin Rapi (`Ctrl+Shift+C`)**: Menyalin banyak pesan sekaligus dengan susunan kronologis rapi (mengelompokkan bubble beruntun dari pengirim sama, menyertakan waktu, bebas teks sampah UI), dengan toggle **Mode Rapi** vs **Mode Polos**.
+  * **Unduh Banyak File & Otomatis Jadi ZIP (`📦 Unduh & ZIP`)**: Pilih beberapa dokumen atau foto sekaligus lalu unduh dan kemas otomatis menjadi 1 arsip `.zip` di folder unduhan.
+  * **Tandai Pesan Penting (`⭐ Tandai`)**: Simpan pesan penting ke Brankas Lokal nomor kamu dan temukan cepat di filter **`⭐ Ditandai`** pada Cari Pintar.
+  * **Ekspor Cepat ke `.TXT` (`📄 .TXT`)**: Simpan kumpulan pesan terpilih langsung menjadi file catatan `.txt`.
+* **Buka File Langsung dari Chat WhatsApp (`↗ Buka File` / `↗ Buka Langsung`)**:
+  * Dokumen yang sudah pernah diunduh otomatis menampilkan tombol **`↗ Buka File`** + **`📁`** di bubble chat (langsung terbuka di Excel/Word/PDF viewer tanpa unduh ulang).
+  * File/foto yang belum diunduh menampilkan tombol **`↗ Buka Langsung`** / **`↗ Buka Foto`** untuk mengunduh dan langsung membukanya di aplikasi Windows (tersedia juga opsi **Buka otomatis setelah unduh** di `⚙ Unduhan`).
+* **Kecepatan Voice Note (`Alt+[` / `Alt+]`)**, **Tempel Teks Polos (`Ctrl+Shift+V`)**, dan **Lompat ke Bawah (`Alt+Down`)**: Atur kecepatan VN dari `0.75x` sampai `2.5x`, tempel teks tanpa format acak, dan lompat cepat ke pesan terbaru.
 
 ### Pengelompokan Chat & Pencarian Pintar
 * **Categorize (Kelompok Grup & Chat)**: Buat tab kategori sendiri (`Kerja`, `Kampus`, `Keluarga`, `Komunitas`) langsung di bawah kotak pencarian WhatsApp. Klik **`+ Categorize`** untuk langsung memilih grup/chat, menyematkan Pin tanpa batas, atau memasang kata kunci otomatis.
@@ -44,6 +55,11 @@
 
 | Shortcut | Cakupan | Fungsi |
 | :--- | :--- | :--- |
+| `Ctrl+Klik` / `Shift+Klik` | Pada pesan | Pilih banyak pesan (Salin Rapi, Unduh & ZIP, ⭐ Tandai, `.TXT`) |
+| `Ctrl+Shift+C` | Dalam WA | Salin rapi semua pesan yang sedang dipilih |
+| `Ctrl+Shift+V` | Di kotak ketik | Tempel teks polos bersih tanpa format |
+| `Alt+[` / `Alt+]` | Dalam WA | Perlambat / percepat Voice Note (`0.75x`–`2.5x`) |
+| `Alt+Down` | Dalam WA | Lompat cepat ke pesan paling bawah |
 | `Ctrl+Shift+F` | Dalam WA | Buka / Tutup Cari Pintar & Brankas Lokal |
 | `Alt+1` .. `Alt+9` | Dalam WA | Pindah tab Categorize (`Alt+1` = Semua) |
 | `Alt+U` | Dalam WA | Lompat ke chat belum dibaca berikutnya di Categorize aktif |

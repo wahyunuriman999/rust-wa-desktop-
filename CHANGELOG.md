@@ -2,6 +2,13 @@
 
 All notable changes to `wa-desktop-rust` are documented in this file.
 
+## [0.8.0] - 2026-12-11
+
+### Added
+* **`Ctrl+Click` & `Shift+Click` Multi-Select Messages**: Floating native action bar above the composer with **Clean Copy (`Ctrl+Shift+C`)** (Clean vs Plain Text toggle), **Batch Download & Auto-ZIP (`📦 Unduh & ZIP`)**, **Local Bookmarks (`⭐ Tandai`)**, and **1-Click `.TXT` Export (`📄 .TXT`)**.
+* **Direct File Open from WhatsApp**: Inline **`↗ Buka File`** + **`📁`** pills on already-downloaded document bubbles (0ms open from disk), **`↗ Buka Langsung`** / **`↗ Buka Foto`** on un-downloaded files/photos, plus an optional **Auto-Open After Download** setting.
+* **Keyboard Productivity Boosters**: Voice Note playback speed hotkeys (`Alt+[` / `Alt+]`, `0.75x`–`2.5x`), clean plain-text paste (`Ctrl+Shift+V`), jump to latest message (`Alt+Down`), and **`⭐ Ditandai`** filter chip in Smart Search.
+
 ## [0.7.0] - 2026-12-09
 
 ### Fixed
