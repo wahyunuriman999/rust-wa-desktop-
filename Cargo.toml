@@ -1,6 +1,6 @@
 [package]
 name = "wa-desktop-rust"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2024"
 description = "Lightweight, open-source WhatsApp Desktop client for Windows built in Rust with native WebView2, Categorize, Smart Search, and per-account Local Vault"
 license = "MIT"
@@ -10,10 +10,23 @@ keywords = ["whatsapp", "desktop", "rust", "webview2", "windows"]
 categories = ["gui", "os::windows-apis"]
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.143"
 tao = "0.38"
 tray-icon = "0.27"
 url = "2"
 webview2-com = "0.39"
+windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "Security_Credentials_UI",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
 windows-core = "0.62"
 wry = "0.58"
 windows-sys = { version = "0.61", features = [

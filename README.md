@@ -24,8 +24,9 @@
 
 ## Download (Windows x64)
 
-* **[Download WaDesktopRust-v0.8.0-win-x64.zip](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/download/v0.8.0/WaDesktopRust-v0.8.0-win-x64.zip)** (~900 KB portable + installer package, no compilation required).
-* [Browse All Releases](https://github.com/wahyunuriman999/rust-wa-desktop-/releases)
+* **[Browse Latest Releases (v1.0.0)](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/latest)** — available as a per-user Windows Installer (`WaDesktopRust-v1.0.0-win-x64-setup.exe`, no admin required) and a portable `.zip`, accompanied by `SHA256SUMS.txt`.
+
+> **Windows SmartScreen note**: Community open-source binaries are not signed with a paid EV code-signing certificate yet. Windows may show *"Windows protected your PC"* on first run. Verify the download against `SHA256SUMS.txt` or build directly from source below.
 
 Requires **Windows 10/11 (x64)** with **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and modern Windows 10).
 
@@ -64,7 +65,7 @@ Official WhatsApp desktop clients either carry heavy browser runtimes or lack de
 * **Smart Search (`Ctrl+Shift+F` or `Pintar` button in the search bar)**:
   * Filter by **file type** (`PDF`, `Excel`, `Word`, `PPT`, `Photo`, `Video`, `Voice Note`, `Link`), **date range** (presets or custom calendar), **scope** (`Groups`, `Personal`, or specific `Categorize`), and **sender**.
   * Supports natural-language queries like `excel dari budi minggu lalu di kerja`.
-* **Per-Number Local Archive Vault**: Categories, chat rosters, message metadata, and downloaded file records are stored locally per WhatsApp account (`%LOCALAPPDATA%\WaDesktopRust\vault\acc_<number>\`). If you log out and log back in with the same phone number, your categories, search index, and downloaded file links remain intact.
+* **Per-Number SQLite FTS5 Local Archive Vault**: Categories, chat rosters, message metadata, and downloaded file records are stored locally per WhatsApp account in an ACID **SQLite 3 WAL + FTS5** database (`%LOCALAPPDATA%\WaDesktopRust\vault\acc_<number>\vault.db`, powered by Windows' built-in `winsqlite3.dll`, with automatic migration from legacy `.tsv` files). If you log out and log back in with the same phone number, your categories, search index, and downloaded file links remain intact.
 
 ### Native Windows Integration & Privacy
 * **Flexible Download Manager**: Auto-organizes downloads into `<DownloadRoot>\<Categorize>\<ChatName>\file` with collision-safe naming (`file (1).xlsx`), optional custom default folder picker, optional **Ask where to save (Save As)** mode, and Action Center completion notifications with 1-click **Open** / **Folder** buttons.
@@ -99,41 +100,65 @@ Official WhatsApp desktop clients either carry heavy browser runtimes or lack de
 
 ---
 
-## Architecture
+## Architecture (v1.0.0)
 
-Zero heavy runtime dependencies—only native Windows crates (`wry`, `tao`, `tray-icon`, `webview2-com`, `windows-sys`, `windows-core`, `url`):
+100% pure Rust Win32/WinRT runtime — **zero `powershell.exe` or `cmd.exe` subprocesses**, typed JSON v1 IPC (`serde` / `serde_json`), embedded OS SQLite WAL + FTS5 (`winsqlite3.dll`), and a modular build-time bundled `frontend/` with a single centralized WhatsApp DOM selector adapter:
 
 ```text
 src/
-├── main.rs       # Window lifecycle, tray menu, WebView2 setup, IPC router
-├── vault.rs      # Per-account Local Vault, Categorize engine, Smart Search parser
-├── downloads.rs  # Auto-organized download paths, native Windows folder/Save As dialogs
-├── notify.rs     # WinRT Windows Action Center Toast notifications & AUMID registration
-├── power.rs      # Windows Efficiency Mode (EcoQoS) & child process RAM trimming
-├── lock.rs       # Windows Hello (UserConsentVerifier) biometric/PIN lock
-├── platform.rs   # Single-instance mutex, global hotkeys, dark titlebar, capture shield, autostart
-├── protocol.rs   # CLI args & whatsapp:// / wa.me deep-link handling
-├── security.rs   # Strict URL allowlist & external browser handoff
-├── settings.rs   # Atomic key-value config persistence
-├── snippets.rs   # Quick reply template storage
-├── unread.rs     # Document title unread count parser
-├── icon.rs       # Multi-resolution WA x Rust icon & unread badge generator
-└── inject.js     # Adaptive Light/Dark UI hooks & read-only IndexedDB/DOM indexer
+├── main.rs        # Window lifecycle, single-instance guard, and event coordinator
+├── ipc.rs         # Strongly-typed JSON v1 IPC envelopes & outbound DTOs (serde_json)
+├── webview.rs     # WebView2 runtime config, permission policy, EcoQoS/call guard & JS bridge
+├── tray.rs        # Windows system tray controller, badge icon swap, and context menu
+├── vault.rs       # Per-account Local Vault, Categorize engine, Smart Search, TSV->SQLite migration
+├── sqlite.rs      # Dynamic FFI wrapper for Windows OS winsqlite3.dll (WAL + FTS5)
+├── downloads.rs   # Native COM IFileOpenDialog/IFileSaveDialog, ShellExecuteW, SHOpenFolderAndSelectItems
+├── zip_writer.rs  # Pure-Rust PKZIP 2.0 archive writer (IEEE CRC-32 + RFC 1951 DEFLATE)
+├── notify.rs      # Native WinRT ToastNotificationManager & Win32 Registry AUMID setup
+├── lock.rs        # Native WinRT Windows Hello (UserConsentVerifier) biometric/PIN lock
+├── updater.rs     # Opt-in manual GitHub Releases check via Windows WinHTTP (zero telemetry)
+├── power.rs       # Windows Efficiency Mode (EcoQoS) & child process RAM trimming
+├── platform.rs    # Single-instance mutex, global hotkeys, dark titlebar, capture shield, autostart
+├── protocol.rs    # CLI args & whatsapp:// / wa.me deep-link handling
+├── security.rs    # Strict URL allowlist & external browser handoff
+├── settings.rs    # Atomic key-value config persistence
+├── snippets.rs    # Quick reply template storage
+├── unread.rs      # Document title unread count parser
+└── icon.rs        # Multi-resolution WA x Rust icon & unread badge generator
+
+frontend/
+├── styles.css     # Adaptive Light & Dark WhatsApp-native CSS tokens
+├── pure.js        # Pure, DOM-free helpers shared with the Node.js unit test suite
+├── selectors.js   # Centralized WhatsApp Web DOM selector adapter + getDomHealth() diagnostics
+├── core.js        # Runtime state, typed sendOp() JSON bridge, theme sync, toast UI
+├── vault_idb.js   # Read-only IndexedDB model-storage scanner & passive DOM indexer
+├── categorize.js  # Categorize tabs, 1-step group picker modal, full category list & jump
+├── smart_search.js# Smart Search panel & Downloads/Vault settings popover
+├── multiselect.js # Ctrl+Click multi-select, Clean Copy, Batch ZIP, Direct File Open & VN speed
+├── palette.js     # Command Palette, templates, DOM health check & manual update check
+├── bootstrap.js   # UI mount, keyboard shortcuts, WebRTC call guard & Notification proxy
+└── tests/
+    └── frontend.test.mjs  # Automated Node.js unit tests (zero npm dependencies)
+
+installer/
+└── setup.iss      # Per-user Windows Inno Setup installer (no admin prompt required)
 ```
 
 ---
 
-## Build from Source
+## Build & Test from Source
 
 ### Prerequisites
 * Windows 10 or Windows 11 (x64)
 * [Rust toolchain](https://rustup.rs/) (`x86_64-pc-windows-msvc` recommended, or `x86_64-pc-windows-gnu` with WinLibs/MinGW)
+* [Node.js 20+](https://nodejs.org/) (optional, for running the frontend unit test suite)
 
 ### Commands (MSVC — recommended)
 ```powershell
 git clone https://github.com/wahyunuriman999/rust-wa-desktop-.git
 cd rust-wa-desktop-
 cargo test
+node --test frontend/tests/frontend.test.mjs
 cargo build --release
 .\target\release\wa-desktop-rust.exe
 ```

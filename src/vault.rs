@@ -1,8 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_RECORDS: usize = 15_000;
+use crate::ipc::{
+    ChatDto, PortalDto, SearchEffectiveDto, SearchItemDto, SearchResponseDto, SearchStatsDto,
+};
+use crate::sqlite::{self, Connection, SQLITE_ROW};
+
+const MAX_RECORDS: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentKind {
@@ -164,11 +169,12 @@ pub struct KnownChat {
     pub unread: u32,
 }
 
-#[derive(Debug, Clone)]
 pub struct Vault {
     root_dir: PathBuf,
     account_key: String,
     account_label: String,
+    db: Option<Connection>,
+    fts5_ready: bool,
     pub portals: Vec<Portal>,
     pub chats: Vec<KnownChat>,
     pub records: Vec<VaultRecord>,
@@ -176,6 +182,8 @@ pub struct Vault {
     chat_index: HashMap<String, usize>,
     dirty_records: bool,
     dirty_chats: bool,
+    dirty_record_ids: HashSet<String>,
+    dirty_chat_keys: HashSet<String>,
 }
 
 impl Vault {
@@ -185,6 +193,8 @@ impl Vault {
             root_dir,
             account_key: "default".into(),
             account_label: "Lokal".into(),
+            db: None,
+            fts5_ready: false,
             portals: Vec::new(),
             chats: Vec::new(),
             records: Vec::new(),
@@ -192,9 +202,19 @@ impl Vault {
             chat_index: HashMap::new(),
             dirty_records: false,
             dirty_chats: false,
+            dirty_record_ids: HashSet::new(),
+            dirty_chat_keys: HashSet::new(),
         };
         vault.load_current();
         vault
+    }
+
+    pub fn engine_label(&self) -> &'static str {
+        match (&self.db, self.fts5_ready) {
+            (Some(_), true) => "SQLite WAL + FTS5",
+            (Some(_), false) => "SQLite WAL",
+            (None, _) => "TSV Fallback",
+        }
     }
 
     #[cfg(test)]
@@ -208,6 +228,10 @@ impl Vault {
 
     pub fn account_dir(&self) -> PathBuf {
         self.root_dir.join(&self.account_key)
+    }
+
+    fn db_path(&self) -> PathBuf {
+        self.account_dir().join("vault.db")
     }
 
     fn portals_path(&self) -> PathBuf {
@@ -278,13 +302,172 @@ impl Vault {
     }
 
     fn load_current(&mut self) {
+        self.db = None;
+        self.fts5_ready = false;
+        self.dirty_records = false;
+        self.dirty_chats = false;
+        self.dirty_record_ids.clear();
+        self.dirty_chat_keys.clear();
+
+        if let Ok(conn) = Connection::open(&self.db_path()) {
+            if init_sqlite_schema(&conn).is_ok() {
+                let fts5 = sqlite::has_fts5() && init_sqlite_fts5(&conn).is_ok();
+                self.fts5_ready = fts5;
+                self.db = Some(conn);
+                self.load_from_sqlite();
+                self.migrate_legacy_tsv_if_needed();
+                self.rebuild_index();
+                self.rebuild_chat_index();
+                return;
+            }
+        }
+
+        // Graceful fallback only if winsqlite3.dll is unavailable on the host OS.
         self.portals = load_portals(&self.portals_path());
         self.chats = load_chats(&self.chats_path());
         self.records = load_records(&self.records_path());
         self.rebuild_index();
         self.rebuild_chat_index();
-        self.dirty_records = false;
-        self.dirty_chats = false;
+    }
+
+    fn load_from_sqlite(&mut self) {
+        self.portals.clear();
+        self.chats.clear();
+        self.records.clear();
+        let Some(conn) = self.db.as_ref() else {
+            return;
+        };
+
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, name, keywords_json, chats_json, pinned_json, muted \
+             FROM portals ORDER BY sort_order ASC, rowid ASC;",
+        ) {
+            while stmt.step().ok() == Some(SQLITE_ROW) {
+                let id = stmt.col_text(0);
+                let name = stmt.col_text(1);
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                let keywords: Vec<String> =
+                    serde_json::from_str(&stmt.col_text(2)).unwrap_or_default();
+                let chats: Vec<String> =
+                    serde_json::from_str(&stmt.col_text(3)).unwrap_or_default();
+                let pinned_chats: Vec<String> =
+                    serde_json::from_str(&stmt.col_text(4)).unwrap_or_default();
+                let muted = stmt.col_i64(5) != 0;
+                self.portals.push(Portal {
+                    id,
+                    name,
+                    keywords,
+                    chats,
+                    pinned_chats,
+                    muted,
+                });
+            }
+        }
+
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT title, is_group, community, preview, time_hm, last_ts, unread \
+             FROM chats ORDER BY last_ts DESC, title ASC LIMIT 1500;",
+        ) {
+            while stmt.step().ok() == Some(SQLITE_ROW) {
+                let title = strip_bidi(&stmt.col_text(0)).trim().to_string();
+                if title.is_empty() || is_junk_chat_name(&title) {
+                    continue;
+                }
+                self.chats.push(KnownChat {
+                    title,
+                    is_group: stmt.col_i64(1) != 0,
+                    community: strip_bidi(&stmt.col_text(2)).trim().to_string(),
+                    preview: strip_bidi(&stmt.col_text(3)).trim().to_string(),
+                    time_hm: stmt.col_text(4),
+                    last_ts: stmt.col_i64(5),
+                    unread: stmt.col_i64(6).max(0) as u32,
+                });
+            }
+        }
+
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, chat, is_group, sender, text, date_ymd, time_hm, kind, file_name, local_path \
+             FROM records ORDER BY rowid ASC LIMIT 100000;",
+        ) {
+            while stmt.step().ok() == Some(SQLITE_ROW) {
+                let chat = strip_bidi(&stmt.col_text(1)).trim().to_string();
+                if chat.is_empty() || is_junk_chat_name(&chat) {
+                    continue;
+                }
+                self.records.push(VaultRecord {
+                    id: stmt.col_text(0),
+                    chat,
+                    is_group: stmt.col_i64(2) != 0,
+                    sender: strip_bidi(&stmt.col_text(3)).trim().to_string(),
+                    text: strip_bidi(&stmt.col_text(4)).trim().to_string(),
+                    date_ymd: stmt.col_text(5),
+                    time_hm: stmt.col_text(6),
+                    kind: AttachmentKind::from_str(&stmt.col_text(7)),
+                    file_name: strip_bidi(&stmt.col_text(8)).trim().to_string(),
+                    local_path: stmt.col_text(9),
+                });
+            }
+        }
+    }
+
+    fn migrate_legacy_tsv_if_needed(&mut self) {
+        let already_done = self.db.as_ref().is_some_and(|conn| {
+            conn.prepare("SELECT value FROM meta WHERE key = 'legacy_tsv_migrated';")
+                .ok()
+                .and_then(|mut s| (s.step().ok() == Some(SQLITE_ROW)).then(|| s.col_text(0)))
+                .as_deref()
+                == Some("1")
+        });
+        if already_done {
+            return;
+        }
+
+        let has_legacy = self.portals_path().exists()
+            || self.chats_path().exists()
+            || self.records_path().exists();
+        if !has_legacy {
+            if let Some(conn) = self.db.as_ref() {
+                let _ = conn.exec(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('legacy_tsv_migrated', '1');",
+                );
+            }
+            return;
+        }
+
+        let leg_portals = load_portals(&self.portals_path());
+        let leg_chats = load_chats(&self.chats_path());
+        let leg_records = load_records(&self.records_path());
+
+        let mut portals_changed = false;
+        for lp in leg_portals {
+            if !self.portals.iter().any(|p| p.id == lp.id) {
+                self.portals.push(lp);
+                portals_changed = true;
+            }
+        }
+        if portals_changed {
+            self.save_portals();
+        }
+
+        self.rebuild_chat_index();
+        for lc in leg_chats {
+            let _ = self.upsert_chat(lc);
+        }
+        self.flush_chats();
+
+        self.rebuild_index();
+        for lr in leg_records {
+            let _ = self.upsert_record_inner(lr);
+        }
+        self.flush_records();
+
+        if let Some(conn) = self.db.as_ref() {
+            let _ = conn.exec(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('legacy_tsv_migrated', '1');",
+            );
+        }
     }
 
     fn rebuild_chat_index(&mut self) {
@@ -333,13 +516,15 @@ impl Vault {
             }
             if changed {
                 self.dirty_chats = true;
+                self.dirty_chat_keys.insert(key);
             }
             return changed;
         }
         let idx = self.chats.len();
-        self.chat_index.insert(key, idx);
+        self.chat_index.insert(key.clone(), idx);
         self.chats.push(chat);
         self.dirty_chats = true;
+        self.dirty_chat_keys.insert(key);
         true
     }
 
@@ -347,11 +532,53 @@ impl Vault {
         if !self.dirty_chats {
             return;
         }
-        self.chats.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.title.cmp(&b.title)));
+        self.chats
+            .sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.title.cmp(&b.title)));
         if self.chats.len() > 1500 {
             self.chats.truncate(1500);
         }
         self.rebuild_chat_index();
+
+        if let Some(conn) = self.db.as_ref() {
+            let dirty_keys: Vec<String> = self.dirty_chat_keys.drain().collect();
+            let res = conn.transaction(|tx| {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO chats(title_key, title, is_group, community, preview, time_hm, last_ts, unread) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                     ON CONFLICT(title_key) DO UPDATE SET \
+                       title=excluded.title, is_group=excluded.is_group, community=excluded.community, \
+                       preview=excluded.preview, time_hm=excluded.time_hm, last_ts=excluded.last_ts, \
+                       unread=excluded.unread;",
+                )?;
+                let iter_indices: Vec<usize> = if dirty_keys.is_empty() {
+                    (0..self.chats.len()).collect()
+                } else {
+                    dirty_keys
+                        .iter()
+                        .filter_map(|k| self.chat_index.get(k).copied())
+                        .collect()
+                };
+                for idx in iter_indices {
+                    let c = &self.chats[idx];
+                    stmt.reset();
+                    stmt.bind_text(1, &c.title.to_ascii_lowercase())?;
+                    stmt.bind_text(2, &c.title)?;
+                    stmt.bind_i64(3, i64::from(c.is_group))?;
+                    stmt.bind_text(4, &c.community)?;
+                    stmt.bind_text(5, &c.preview)?;
+                    stmt.bind_text(6, &c.time_hm)?;
+                    stmt.bind_i64(7, c.last_ts)?;
+                    stmt.bind_i64(8, i64::from(c.unread))?;
+                    stmt.step()?;
+                }
+                Ok(())
+            });
+            if res.is_ok() {
+                self.dirty_chats = false;
+                return;
+            }
+        }
+
         let dir = self.account_dir();
         let _ = std::fs::create_dir_all(&dir);
         let path = self.chats_path();
@@ -372,28 +599,24 @@ impl Vault {
         if std::fs::write(&tmp, out).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
             self.dirty_chats = false;
+            self.dirty_chat_keys.clear();
         }
     }
 
-    pub fn chats_to_js(&self) -> String {
-        let mut out = String::from("[");
-        for (i, c) in self.chats.iter().take(600).enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            out.push_str(&format!(
-                "{{\"title\":\"{}\",\"isGroup\":{},\"community\":\"{}\",\"preview\":\"{}\",\"time\":\"{}\",\"ts\":{},\"unread\":{}}}",
-                js_escape(&c.title),
-                if c.is_group { "true" } else { "false" },
-                js_escape(&c.community),
-                js_escape(&truncate_chars(&c.preview, 90)),
-                js_escape(&c.time_hm),
-                c.last_ts,
-                c.unread,
-            ));
-        }
-        out.push(']');
-        out
+    pub fn chats_dto(&self) -> Vec<ChatDto<'_>> {
+        self.chats
+            .iter()
+            .take(600)
+            .map(|c| ChatDto {
+                title: &c.title,
+                is_group: c.is_group,
+                community: &c.community,
+                preview: truncate_chars(&c.preview, 90),
+                time: &c.time_hm,
+                ts: c.last_ts,
+                unread: c.unread,
+            })
+            .collect()
     }
 
     fn rebuild_index(&mut self) {
@@ -404,6 +627,40 @@ impl Vault {
     }
 
     pub fn save_portals(&self) {
+        if let Some(conn) = self.db.as_ref() {
+            let res = conn.transaction(|tx| {
+                tx.exec("DELETE FROM portals;")?;
+                let mut stmt = tx.prepare(
+                    "INSERT INTO portals(id, name, keywords_json, chats_json, pinned_json, muted, sort_order) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
+                )?;
+                for (ord, p) in self.portals.iter().enumerate() {
+                    stmt.reset();
+                    stmt.bind_text(1, &p.id)?;
+                    stmt.bind_text(2, &p.name)?;
+                    stmt.bind_text(
+                        3,
+                        &serde_json::to_string(&p.keywords).unwrap_or_else(|_| "[]".into()),
+                    )?;
+                    stmt.bind_text(
+                        4,
+                        &serde_json::to_string(&p.chats).unwrap_or_else(|_| "[]".into()),
+                    )?;
+                    stmt.bind_text(
+                        5,
+                        &serde_json::to_string(&p.pinned_chats).unwrap_or_else(|_| "[]".into()),
+                    )?;
+                    stmt.bind_i64(6, i64::from(p.muted))?;
+                    stmt.bind_i64(7, ord as i64)?;
+                    stmt.step()?;
+                }
+                Ok(())
+            });
+            if res.is_ok() {
+                return;
+            }
+        }
+
         let dir = self.account_dir();
         let _ = std::fs::create_dir_all(&dir);
         let path = self.portals_path();
@@ -430,6 +687,47 @@ impl Vault {
             return;
         }
         self.trim_records_if_needed();
+
+        if let Some(conn) = self.db.as_ref() {
+            let dirty_ids: Vec<String> = self.dirty_record_ids.drain().collect();
+            let res = conn.transaction(|tx| {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO records(id, chat, is_group, sender, text, date_ymd, time_hm, kind, file_name, local_path) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                     ON CONFLICT(id) DO UPDATE SET \
+                       text=excluded.text, kind=excluded.kind, local_path=excluded.local_path;",
+                )?;
+                let indices: Vec<usize> = if dirty_ids.is_empty() {
+                    (0..self.records.len()).collect()
+                } else {
+                    dirty_ids
+                        .iter()
+                        .filter_map(|id| self.record_index.get(id).copied())
+                        .collect()
+                };
+                for idx in indices {
+                    let r = &self.records[idx];
+                    stmt.reset();
+                    stmt.bind_text(1, &r.id)?;
+                    stmt.bind_text(2, &r.chat)?;
+                    stmt.bind_i64(3, i64::from(r.is_group))?;
+                    stmt.bind_text(4, &r.sender)?;
+                    stmt.bind_text(5, &r.text)?;
+                    stmt.bind_text(6, &r.date_ymd)?;
+                    stmt.bind_text(7, &r.time_hm)?;
+                    stmt.bind_text(8, r.kind.as_str())?;
+                    stmt.bind_text(9, &r.file_name)?;
+                    stmt.bind_text(10, &r.local_path)?;
+                    stmt.step()?;
+                }
+                Ok(())
+            });
+            if res.is_ok() {
+                self.dirty_records = false;
+                return;
+            }
+        }
+
         let dir = self.account_dir();
         let _ = std::fs::create_dir_all(&dir);
         let path = self.records_path();
@@ -453,6 +751,7 @@ impl Vault {
         if std::fs::write(&tmp, out).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
             self.dirty_records = false;
+            self.dirty_record_ids.clear();
         }
     }
 
@@ -652,6 +951,7 @@ impl Vault {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn ingest_message(
         &mut self,
         chat: &str,
@@ -764,37 +1064,26 @@ impl Vault {
         inserted
     }
 
-    /// Emits a JS object mapping lowercase downloaded filenames to existing disk paths
+    /// Returns a map of lowercase downloaded filenames to existing disk paths
     /// so document bubbles inside WhatsApp Web can open files in 1 click without re-downloading.
-    pub fn local_files_to_js(&self) -> String {
-        let mut seen = HashSet::new();
-        let mut out = String::from("{");
-        let mut count = 0usize;
+    pub fn local_files_map(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
         for r in self.records.iter().rev() {
-            if count >= 250 {
+            if out.len() >= 250 {
                 break;
             }
             if r.local_path.is_empty() || r.file_name.is_empty() {
                 continue;
             }
             let key = r.file_name.trim().to_ascii_lowercase();
-            if !seen.insert(key.clone()) {
+            if out.contains_key(&key) {
                 continue;
             }
             if !Path::new(&r.local_path).exists() {
                 continue;
             }
-            if count > 0 {
-                out.push(',');
-            }
-            out.push_str(&format!(
-                "\"{}\":\"{}\"",
-                js_escape(&key),
-                js_escape(&r.local_path),
-            ));
-            count += 1;
+            out.insert(key, r.local_path.clone());
         }
-        out.push('}');
         out
     }
 
@@ -816,11 +1105,13 @@ impl Vault {
             }
             if updated {
                 self.dirty_records = true;
+                self.dirty_record_ids.insert(existing.id.clone());
             }
             return updated;
         }
         let idx = self.records.len();
         self.record_index.insert(rec.id.clone(), idx);
+        self.dirty_record_ids.insert(rec.id.clone());
         self.records.push(rec);
         self.dirty_records = true;
         true
@@ -836,6 +1127,7 @@ impl Vault {
         (total, files)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn parse_smart_query(
         &self,
         raw_text: &str,
@@ -1028,53 +1320,77 @@ impl Vault {
         };
         let sender_low = query.sender.trim().to_ascii_lowercase();
 
-        let mut matches: Vec<&VaultRecord> = self
-            .records
-            .iter()
-            .filter(|rec| {
-                if query.scope == "group" && !rec.is_group {
+        let matches_meta = |rec: &&VaultRecord| -> bool {
+            if query.scope == "group" && !rec.is_group {
+                return false;
+            }
+            if query.scope == "personal" && rec.is_group {
+                return false;
+            }
+            if let Some(portal) = portal_filter {
+                if !portal.matches_chat(&rec.chat) {
                     return false;
                 }
-                if query.scope == "personal" && rec.is_group {
+            }
+            if query.kind == "files" {
+                if !rec.kind.is_file_like() && rec.local_path.is_empty() {
                     return false;
                 }
-                if let Some(portal) = portal_filter {
-                    if !portal.matches_chat(&rec.chat) {
+            } else if query.kind != "all" && rec.kind.as_str() != query.kind {
+                return false;
+            }
+            if !sender_low.is_empty()
+                && !rec.sender.to_ascii_lowercase().contains(&sender_low)
+                && !rec.chat.to_ascii_lowercase().contains(&sender_low)
+            {
+                return false;
+            }
+            if !query.date_from.is_empty() && rec.date_ymd.as_str() < query.date_from.as_str() {
+                return false;
+            }
+            if !query.date_to.is_empty() && rec.date_ymd.as_str() > query.date_to.as_str() {
+                return false;
+            }
+            true
+        };
+
+        // Fast path: SQLite FTS5 prefix index when searching keywords on clean flushed records.
+        let mut matches: Vec<&VaultRecord> = if !query.remaining_tokens.is_empty()
+            && self.fts5_ready
+            && self.dirty_record_ids.is_empty()
+        {
+            self.fts5_candidate_records(&query.remaining_tokens)
+                .into_iter()
+                .filter(|rec| matches_meta(rec))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Fallback to exact substring scan when there are no keywords, pending unflushed rows,
+        // or a mid-word substring query (e.g. searching "2026" inside "laporan2026.xlsx").
+        if matches.is_empty() {
+            matches = self
+                .records
+                .iter()
+                .filter(|rec| {
+                    if !matches_meta(rec) {
                         return false;
                     }
-                }
-                if query.kind == "files" {
-                    if !rec.kind.is_file_like() && rec.local_path.is_empty() {
-                        return false;
+                    if !query.remaining_tokens.is_empty() {
+                        let hay = format!(
+                            "{} {} {} {}",
+                            rec.chat, rec.sender, rec.file_name, rec.text
+                        )
+                        .to_ascii_lowercase();
+                        if !query.remaining_tokens.iter().all(|tok| hay.contains(tok)) {
+                            return false;
+                        }
                     }
-                } else if query.kind != "all" && rec.kind.as_str() != query.kind {
-                    return false;
-                }
-                if !sender_low.is_empty()
-                    && !rec.sender.to_ascii_lowercase().contains(&sender_low)
-                    && !rec.chat.to_ascii_lowercase().contains(&sender_low)
-                {
-                    return false;
-                }
-                if !query.date_from.is_empty() && rec.date_ymd.as_str() < query.date_from.as_str() {
-                    return false;
-                }
-                if !query.date_to.is_empty() && rec.date_ymd.as_str() > query.date_to.as_str() {
-                    return false;
-                }
-                if !query.remaining_tokens.is_empty() {
-                    let hay = format!(
-                        "{} {} {} {}",
-                        rec.chat, rec.sender, rec.file_name, rec.text
-                    )
-                    .to_ascii_lowercase();
-                    if !query.remaining_tokens.iter().all(|tok| hay.contains(tok)) {
-                        return false;
-                    }
-                }
-                true
-            })
-            .collect();
+                    true
+                })
+                .collect();
+        }
 
         // Sort newest date/time first, prioritizing records that have a local archived file on ties.
         matches.sort_by(|a, b| {
@@ -1087,68 +1403,169 @@ impl Vault {
         matches
     }
 
-    pub fn portals_to_js(&self) -> String {
-        let mut out = String::from("[");
-        for (i, p) in self.portals.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
+    fn fts5_candidate_records(&self, tokens: &[String]) -> Vec<&VaultRecord> {
+        let Some(conn) = self.db.as_ref() else {
+            return Vec::new();
+        };
+        let mut expr_parts = Vec::with_capacity(tokens.len());
+        for tok in tokens {
+            let clean: String = tok
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if clean.is_empty() {
+                return Vec::new();
             }
-            out.push_str(&format!(
-                "{{\"id\":\"{}\",\"name\":\"{}\",\"keywords\":{},\"chats\":{},\"pinned\":{},\"muted\":{}}}",
-                js_escape(&p.id),
-                js_escape(&p.name),
-                js_str_array(&p.keywords),
-                js_str_array(&p.chats),
-                js_str_array(&p.pinned_chats),
-                if p.muted { "true" } else { "false" }
-            ));
+            expr_parts.push(format!("\"{clean}\"*"));
         }
-        out.push(']');
+        let fts_query = expr_parts.join(" ");
+        let Ok(mut stmt) = conn
+            .prepare("SELECT record_id FROM records_fts WHERE records_fts MATCH ?1 LIMIT 600;")
+        else {
+            return Vec::new();
+        };
+        if stmt.bind_text(1, &fts_query).is_err() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        while stmt.step().ok() == Some(SQLITE_ROW) {
+            let id = stmt.col_text(0);
+            if let Some(&idx) = self.record_index.get(&id) {
+                out.push(&self.records[idx]);
+            }
+        }
         out
     }
 
-    pub fn search_response_to_js(&self, query: &SmartQuery, results: &[&VaultRecord]) -> String {
-        let (total_msgs, total_files) = self.stats();
-        let mut items = String::from("[");
-        for (i, r) in results.iter().enumerate() {
-            if i > 0 {
-                items.push(',');
-            }
-            let local_exists = !r.local_path.is_empty() && Path::new(&r.local_path).exists();
-            let portal_name = self.primary_portal_for_chat(&r.chat).unwrap_or_default();
-            items.push_str(&format!(
-                "{{\"id\":\"{}\",\"chat\":\"{}\",\"isGroup\":{},\"sender\":\"{}\",\"text\":\"{}\",\"date\":\"{}\",\"time\":\"{}\",\"kind\":\"{}\",\"fileName\":\"{}\",\"localPath\":\"{}\",\"localExists\":{},\"portal\":\"{}\"}}",
-                js_escape(&r.id),
-                js_escape(&r.chat),
-                if r.is_group { "true" } else { "false" },
-                js_escape(&r.sender),
-                js_escape(&r.text),
-                js_escape(&r.date_ymd),
-                js_escape(&r.time_hm),
-                r.kind.as_str(),
-                js_escape(&r.file_name),
-                js_escape(&r.local_path),
-                if local_exists { "true" } else { "false" },
-                js_escape(&portal_name),
-            ));
-        }
-        items.push(']');
-
-        format!(
-            "{{\"chips\":{},\"effective\":{{\"kind\":\"{}\",\"scope\":\"{}\",\"portalId\":\"{}\",\"sender\":\"{}\",\"dateFrom\":\"{}\",\"dateTo\":\"{}\"}},\"stats\":{{\"account\":\"{}\",\"messages\":{},\"files\":{}}},\"items\":{}}}",
-            js_str_array(&query.detected_chips),
-            js_escape(&query.kind),
-            js_escape(&query.scope),
-            js_escape(&query.portal_id),
-            js_escape(&query.sender),
-            js_escape(&query.date_from),
-            js_escape(&query.date_to),
-            js_escape(&self.account_label),
-            total_msgs,
-            total_files,
-            items,
-        )
+    pub fn portals_dto(&self) -> Vec<PortalDto<'_>> {
+        self.portals
+            .iter()
+            .map(|p| PortalDto {
+                id: &p.id,
+                name: &p.name,
+                keywords: &p.keywords,
+                chats: &p.chats,
+                pinned: &p.pinned_chats,
+                muted: p.muted,
+            })
+            .collect()
     }
+
+    pub fn search_response_dto<'a>(
+        &'a self,
+        query: &'a SmartQuery,
+        results: &'a [&'a VaultRecord],
+    ) -> SearchResponseDto<'a> {
+        let (total_msgs, total_files) = self.stats();
+        let items = results
+            .iter()
+            .map(|r| {
+                let local_exists = !r.local_path.is_empty() && Path::new(&r.local_path).exists();
+                let portal = self.primary_portal_for_chat(&r.chat).unwrap_or_default();
+                SearchItemDto {
+                    id: &r.id,
+                    chat: &r.chat,
+                    is_group: r.is_group,
+                    sender: &r.sender,
+                    text: &r.text,
+                    date: &r.date_ymd,
+                    time: &r.time_hm,
+                    kind: r.kind.as_str(),
+                    file_name: &r.file_name,
+                    local_path: &r.local_path,
+                    local_exists,
+                    portal,
+                }
+            })
+            .collect();
+
+        SearchResponseDto {
+            chips: &query.detected_chips,
+            effective: SearchEffectiveDto {
+                kind: &query.kind,
+                scope: &query.scope,
+                portal_id: &query.portal_id,
+                sender: &query.sender,
+                date_from: &query.date_from,
+                date_to: &query.date_to,
+            },
+            stats: SearchStatsDto {
+                account: &self.account_label,
+                messages: total_msgs,
+                files: total_files,
+                engine: self.engine_label(),
+            },
+            items,
+        }
+    }
+}
+
+fn init_sqlite_schema(conn: &Connection) -> Result<(), String> {
+    conn.exec(
+        "CREATE TABLE IF NOT EXISTS meta (\
+             key TEXT PRIMARY KEY,\
+             value TEXT NOT NULL\
+         );\
+         CREATE TABLE IF NOT EXISTS portals (\
+             id TEXT PRIMARY KEY,\
+             name TEXT NOT NULL,\
+             keywords_json TEXT NOT NULL,\
+             chats_json TEXT NOT NULL,\
+             pinned_json TEXT NOT NULL,\
+             muted INTEGER NOT NULL DEFAULT 0,\
+             sort_order INTEGER NOT NULL DEFAULT 0\
+         );\
+         CREATE TABLE IF NOT EXISTS chats (\
+             title_key TEXT PRIMARY KEY,\
+             title TEXT NOT NULL,\
+             is_group INTEGER NOT NULL DEFAULT 0,\
+             community TEXT NOT NULL DEFAULT '',\
+             preview TEXT NOT NULL DEFAULT '',\
+             time_hm TEXT NOT NULL DEFAULT '',\
+             last_ts INTEGER NOT NULL DEFAULT 0,\
+             unread INTEGER NOT NULL DEFAULT 0\
+         );\
+         CREATE TABLE IF NOT EXISTS records (\
+             id TEXT PRIMARY KEY,\
+             chat TEXT NOT NULL,\
+             is_group INTEGER NOT NULL DEFAULT 0,\
+             sender TEXT NOT NULL,\
+             text TEXT NOT NULL,\
+             date_ymd TEXT NOT NULL,\
+             time_hm TEXT NOT NULL,\
+             kind TEXT NOT NULL,\
+             file_name TEXT NOT NULL,\
+             local_path TEXT NOT NULL\
+         );\
+         CREATE INDEX IF NOT EXISTS idx_records_date ON records(date_ymd DESC, time_hm DESC);\
+         CREATE INDEX IF NOT EXISTS idx_records_kind ON records(kind);\
+         PRAGMA user_version = 1;",
+    )
+}
+
+fn init_sqlite_fts5(conn: &Connection) -> Result<(), String> {
+    conn.exec(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(\
+             record_id UNINDEXED,\
+             chat,\
+             sender,\
+             file_name,\
+             text,\
+             tokenize = 'unicode61 remove_diacritics 2'\
+         );\
+         CREATE TRIGGER IF NOT EXISTS trg_records_ai AFTER INSERT ON records BEGIN \
+             INSERT INTO records_fts(record_id, chat, sender, file_name, text) \
+             VALUES (new.id, new.chat, new.sender, new.file_name, new.text); \
+         END;\
+         CREATE TRIGGER IF NOT EXISTS trg_records_au AFTER UPDATE ON records BEGIN \
+             DELETE FROM records_fts WHERE record_id = old.id; \
+             INSERT INTO records_fts(record_id, chat, sender, file_name, text) \
+             VALUES (new.id, new.chat, new.sender, new.file_name, new.text); \
+         END;\
+         CREATE TRIGGER IF NOT EXISTS trg_records_ad AFTER DELETE ON records BEGIN \
+             DELETE FROM records_fts WHERE record_id = old.id; \
+         END;",
+    )
 }
 
 pub fn parse_account_identity(raw: &str) -> (String, String) {
@@ -1367,37 +1784,6 @@ fn unesc(s: &str) -> String {
             out.push(ch);
         }
     }
-    out
-}
-
-pub fn js_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => {}
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn js_str_array(items: &[String]) -> String {
-    let mut out = String::from("[");
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        out.push_str(&js_escape(item));
-        out.push('"');
-    }
-    out.push(']');
     out
 }
 
@@ -1657,6 +2043,55 @@ mod tests {
         let res_note = v.search(&q_note, 20);
         assert_eq!(res_note.len(), 1);
         assert!(res_note[0].text.contains("BCA 123456"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_tsv_to_sqlite_fts5_without_data_loss() {
+        let dir = temp_vault_dir("wad_test_tsv_to_sqlite_v10");
+        let acc_dir = dir.join("vault").join("acc_628111222333");
+        std::fs::create_dir_all(&acc_dir).unwrap();
+
+        std::fs::write(
+            acc_dir.join("portals.tsv"),
+            "kerja\tKerja\tProyek|Kantor\tTim Inti|Grup Umum\tTim Inti\t1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            acc_dir.join("chats.tsv"),
+            "Tim Inti\t1\t\tJadwal rilis baru\t09:30\t1765000000\t2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            acc_dir.join("records.tsv"),
+            "rec001\tTim Inti\t1\tAndi\tDokumen arsitektur versi final\t2026-12-09\t09:30\tpdf\tArsitektur_v1.pdf\t\n",
+        )
+        .unwrap();
+
+        let mut v = Vault::open(&dir);
+        v.bind_account("628111222333:5@s.whatsapp.net");
+        assert_eq!(v.engine_label(), "SQLite WAL + FTS5");
+        assert!(acc_dir.join("vault.db").exists());
+        assert_eq!(v.portals.len(), 1);
+        assert_eq!(v.portals[0].name, "Kerja");
+        assert!(v.portals[0].muted);
+        assert!(v.portals[0].is_pinned("Tim Inti"));
+        assert_eq!(v.chats.len(), 1);
+        assert_eq!(v.records.len(), 1);
+
+        // FTS5 search matches migrated record cleanly.
+        let q = v.parse_smart_query("arsitektur pdf", "", "", "", "", "", "", (2026, 12, 10));
+        let hits = v.search(&q, 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].file_name, "Arsitektur_v1.pdf");
+
+        // Reopening loads from vault.db without duplicating records.
+        drop(v);
+        let mut reopened = Vault::open(&dir);
+        reopened.bind_account("628111222333:9@s.whatsapp.net");
+        assert_eq!(reopened.portals.len(), 1);
+        assert_eq!(reopened.records.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,7 +1,26 @@
+//! Pure-Rust download organization, modern Win32 COM file/folder dialogs, native Shell opening,
+//! and pure-Rust ZIP archiving (zero PowerShell / cmd.exe subprocesses).
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
+    FileSaveDialog, IFileOpenDialog, IFileSaveDialog, ILCreateFromPathW, ILFree, IShellItem,
+    SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH,
+};
+use windows_core::{HSTRING, PCWSTR};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::settings::Settings;
+use crate::zip_writer;
 
 /// Shared live state read by WebView2's synchronous `download_started` callback.
 #[derive(Debug, Clone)]
@@ -73,9 +92,28 @@ pub fn sanitize_folder_name(raw: &str) -> String {
     let upper = trimmed.to_ascii_uppercase();
     let reserved = matches!(
         upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     );
     if reserved {
         format!("{trimmed}_chat")
@@ -134,45 +172,68 @@ pub fn unique_download_path(dir: &Path, suggested: &Path) -> PathBuf {
     candidate
 }
 
-/// Opens a native Windows folder chooser dialog so the user can pick a custom default download root.
-pub fn pick_folder_dialog(initial_dir: &Path) -> Option<PathBuf> {
-    let _ = std::fs::create_dir_all(initial_dir);
-    let script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.Application]::EnableVisualStyles()
-$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = 'Pilih folder default penyimpanan unduhan WhatsApp'
-$dlg.ShowNewFolderButton = $true
-if (Test-Path $env:WAD_INIT_DIR) { $dlg.SelectedPath = $env:WAD_INIT_DIR }
-$owner = New-Object System.Windows.Forms.Form
-$owner.TopMost = $true
-if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    Write-Output $dlg.SelectedPath
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
-$owner.Dispose()
-"#;
-    let out = Command::new("powershell")
-        .env("WAD_INIT_DIR", initial_dir)
-        .args([
-            "-NoProfile",
-            "-STA",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .output()
-        .ok()?;
-    let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if selected.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(selected))
+
+fn shell_item_to_path(item: &IShellItem) -> Option<PathBuf> {
+    let pwstr = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH).ok()? };
+    let path_str = unsafe { pwstr.to_string().ok() };
+    unsafe {
+        CoTaskMemFree(Some(pwstr.0.cast()));
+    }
+    path_str
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+struct StaComGuard(bool);
+
+impl Drop for StaComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
     }
 }
 
-/// Opens a native Windows Save As dialog pre-filled with the auto-organized folder and file name.
+fn run_on_sta_thread<T: Send + 'static>(f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    std::thread::spawn(move || {
+        let _com = StaComGuard(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() });
+        f()
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+
+/// Opens the modern Windows 10/11 COM `IFileOpenDialog` in folder-picker mode.
+pub fn pick_folder_dialog(initial_dir: &Path) -> Option<PathBuf> {
+    let init = initial_dir.to_path_buf();
+    let _ = std::fs::create_dir_all(&init);
+    run_on_sta_thread(move || unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        let title = HSTRING::from("Pilih folder default penyimpanan unduhan WhatsApp");
+        let _ = dialog.SetTitle(&title);
+        let init_h = HSTRING::from(init.as_os_str());
+        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&init_h, None) {
+            let _ = dialog.SetFolder(&folder);
+        }
+        dialog.Show(None).ok()?;
+        let result = dialog.GetResult().ok()?;
+        shell_item_to_path(&result)
+    })
+}
+
+/// Opens the modern Windows 10/11 COM `IFileSaveDialog` pre-filled with the auto-organized target.
 pub fn pick_save_file_dialog(default_target: &Path) -> Option<PathBuf> {
     let init_dir = default_target
         .parent()
@@ -181,72 +242,91 @@ pub fn pick_save_file_dialog(default_target: &Path) -> Option<PathBuf> {
     let file_name = default_target
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("download.bin");
+        .unwrap_or("download.bin")
+        .to_string();
     let _ = std::fs::create_dir_all(&init_dir);
 
-    let script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.Application]::EnableVisualStyles()
-$dlg = New-Object System.Windows.Forms.SaveFileDialog
-$dlg.Title = 'Simpan Unduhan WhatsApp'
-$dlg.InitialDirectory = $env:WAD_SAVE_DIR
-$dlg.FileName = $env:WAD_SAVE_NAME
-$dlg.Filter = 'Semua File (*.*)|*.*'
-$dlg.OverwritePrompt = $true
-$owner = New-Object System.Windows.Forms.Form
-$owner.TopMost = $true
-if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    Write-Output $dlg.FileName
+    run_on_sta_thread(move || unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        let _ = dialog.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        let title = HSTRING::from("Simpan Unduhan WhatsApp");
+        let _ = dialog.SetTitle(&title);
+        let init_h = HSTRING::from(init_dir.as_os_str());
+        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&init_h, None) {
+            let _ = dialog.SetFolder(&folder);
+        }
+        let name_h = HSTRING::from(&file_name);
+        let _ = dialog.SetFileName(&name_h);
+
+        let filter_name = to_wide("Semua File (*.*)");
+        let filter_spec = to_wide("*.*");
+        let specs = [COMDLG_FILTERSPEC {
+            pszName: PCWSTR(filter_name.as_ptr()),
+            pszSpec: PCWSTR(filter_spec.as_ptr()),
+        }];
+        let _ = dialog.SetFileTypes(&specs);
+
+        dialog.Show(None).ok()?;
+        let result = dialog.GetResult().ok()?;
+        shell_item_to_path(&result)
+    })
 }
-$owner.Dispose()
-"#;
-    let out = Command::new("powershell")
-        .env("WAD_SAVE_DIR", &init_dir)
-        .env("WAD_SAVE_NAME", file_name)
-        .args([
-            "-NoProfile",
-            "-STA",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .output()
-        .ok()?;
-    let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if selected.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(selected))
+
+fn shell_execute_open(path: &Path) {
+    let verb = to_wide("open");
+    let target = to_wide(&path.to_string_lossy());
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
 pub fn open_folder(path: &Path) {
     let _ = std::fs::create_dir_all(path);
-    let _ = Command::new("explorer.exe").arg(path).spawn();
+    shell_execute_open(path);
 }
 
 pub fn open_file(path: &Path) {
     if !path.exists() {
         return;
     }
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", &path.to_string_lossy()])
-        .spawn();
+    shell_execute_open(path);
 }
 
+/// Highlights `path` inside Windows File Explorer natively via `SHOpenFolderAndSelectItems`.
 pub fn reveal_in_explorer(path: &Path) {
-    if path.exists() {
-        let arg = format!("/select,{}", path.to_string_lossy());
-        let _ = Command::new("explorer.exe").arg(arg).spawn();
-    } else if let Some(parent) = path.parent() {
-        open_folder(parent);
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            open_folder(parent);
+        }
+        return;
     }
+    let target = path.to_path_buf();
+    std::thread::spawn(move || unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr.is_ok();
+        let wide = HSTRING::from(target.as_os_str());
+        let pidl = ILCreateFromPathW(&wide);
+        if !pidl.is_null() {
+            let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
+            ILFree(Some(pidl));
+        } else if let Some(parent) = target.parent() {
+            open_folder(parent);
+        }
+        if should_uninit {
+            CoUninitialize();
+        }
+    });
 }
 
-/// Packs multiple downloaded files into a single collision-safe ZIP archive using
-/// Windows PowerShell `Compress-Archive` so zero extra crates are needed.
+/// Packs multiple downloaded files into a single collision-safe ZIP archive in pure Rust.
 pub fn create_zip_archive(dest_dir: &Path, label: &str, files: &[PathBuf]) -> Option<PathBuf> {
     let existing: Vec<&PathBuf> = files.iter().filter(|p| p.exists()).collect();
     if existing.is_empty() {
@@ -260,59 +340,8 @@ pub fn create_zip_archive(dest_dir: &Path, label: &str, files: &[PathBuf]) -> Op
         clean_label
     };
     let zip_target = unique_download_path(dest_dir, Path::new(&format!("{base}.zip")));
-
-    let joined_paths = existing
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-$files = ($env:WAD_ZIP_FILES -split "`n") | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
-if (-not $files -or $files.Count -eq 0) { exit 1 }
-$stage = Join-Path $env:TEMP ("wad_zip_" + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $stage -Force | Out-Null
-try {
-    $seen = @{}
-    foreach ($f in $files) {
-        $name = [System.IO.Path]::GetFileName($f)
-        $destName = $name
-        if ($seen.ContainsKey($name.ToLowerInvariant())) {
-            $idx = $seen[$name.ToLowerInvariant()]
-            $seen[$name.ToLowerInvariant()] = $idx + 1
-            $stem = [System.IO.Path]::GetFileNameWithoutExtension($name)
-            $ext = [System.IO.Path]::GetExtension($name)
-            $destName = "$stem ($idx)$ext"
-        } else {
-            $seen[$name.ToLowerInvariant()] = 1
-        }
-        Copy-Item -LiteralPath $f -Destination (Join-Path $stage $destName) -Force
-    }
-    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $env:WAD_ZIP_OUT -CompressionLevel Optimal -Force
-} finally {
-    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-}
-"#;
-    let status = Command::new("powershell")
-        .env("WAD_ZIP_FILES", joined_paths)
-        .env("WAD_ZIP_OUT", &zip_target)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .status()
-        .ok()?;
-
-    if status.success() && zip_target.exists() {
-        Some(zip_target)
-    } else {
-        None
-    }
+    zip_writer::write_zip_to_path(&zip_target, &existing).ok()?;
+    zip_target.exists().then_some(zip_target)
 }
 
 /// Saves formatted selected messages as a clean UTF-8 `.txt` file without overwriting existing exports.
@@ -338,7 +367,10 @@ mod tests {
 
     #[test]
     fn sanitizes_windows_folder_names() {
-        assert_eq!(sanitize_folder_name("Grup: Kerja / Proyek *2026*?"), "Grup Kerja Proyek 2026");
+        assert_eq!(
+            sanitize_folder_name("Grup: Kerja / Proyek *2026*?"),
+            "Grup Kerja Proyek 2026"
+        );
         assert_eq!(sanitize_folder_name("CON"), "CON_chat");
         assert_eq!(sanitize_folder_name("   ...  "), "");
     }
@@ -357,7 +389,9 @@ mod tests {
         );
         assert_eq!(
             first,
-            root.join("Kerja").join("Tim Proyek Utama").join("Laporan.xlsx")
+            root.join("Kerja")
+                .join("Tim Proyek Utama")
+                .join("Laporan.xlsx")
         );
         std::fs::write(&first, b"v1").unwrap();
 
@@ -370,7 +404,9 @@ mod tests {
         );
         assert_eq!(
             second,
-            root.join("Kerja").join("Tim Proyek Utama").join("Laporan (1).xlsx")
+            root.join("Kerja")
+                .join("Tim Proyek Utama")
+                .join("Laporan (1).xlsx")
         );
 
         let flat = resolve_download_target(
@@ -387,14 +423,14 @@ mod tests {
 
     #[test]
     fn creates_real_zip_from_multiple_files_and_exports_text() {
-        let root = std::env::temp_dir().join("wad_test_zip_export_v8");
+        let root = std::env::temp_dir().join("wad_test_zip_export_v10");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::create_dir_all(&root);
 
-        let f1 = root.join("Laporan.xlsx");
+        let f1 = root.join("Laporan.txt");
         let f2 = root.join("Foto.jpg");
-        std::fs::write(&f1, b"excel-bytes").unwrap();
-        std::fs::write(&f2, b"jpg-bytes").unwrap();
+        std::fs::write(&f1, "Baris laporan harian proyek\n".repeat(25)).unwrap();
+        std::fs::write(&f2, b"\xFF\xD8\xFF\xE0jpg-bytes").unwrap();
 
         let zip = create_zip_archive(&root, "Tim Proyek", &[f1, f2]).expect("zip created");
         assert!(zip.exists());
@@ -403,7 +439,10 @@ mod tests {
 
         let txt = save_text_export(&root, "Tim Proyek", "[10:00] Budi: Halo").expect("txt saved");
         assert!(txt.exists());
-        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "[10:00] Budi: Halo");
+        assert_eq!(
+            std::fs::read_to_string(&txt).unwrap(),
+            "[10:00] Budi: Halo"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

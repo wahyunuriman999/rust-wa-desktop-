@@ -97,6 +97,7 @@ impl SnippetStore {
     }
 
     /// Serializes snippets into a safe JavaScript array literal without needing a JSON crate.
+    #[cfg(test)]
     pub fn to_js_array(&self) -> String {
         let mut out = String::from("[");
         for (i, item) in self.items.iter().enumerate() {
@@ -150,6 +151,7 @@ fn unescape(s: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn push_js_string(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {

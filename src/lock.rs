@@ -1,4 +1,10 @@
-use std::process::Command;
+//! Pure-Rust Windows Hello biometric/PIN lock via WinRT `UserConsentVerifier` (no PowerShell).
+
+use windows::Security::Credentials::UI::{
+    UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
+};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows_core::HSTRING;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelloOutcome {
@@ -7,60 +13,68 @@ pub enum HelloOutcome {
     Unavailable(String),
 }
 
-/// Prompts Windows Hello (Fingerprint / Face / PIN) via official WinRT `UserConsentVerifier`.
-/// Always run on a background thread so the window event loop never blocks.
-pub fn verify_windows_hello(prompt: &str) -> HelloOutcome {
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-$Msg = $env:WAD_HELLO_MSG
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-[void][Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType=WindowsRuntime]
-[void][Windows.Security.Credentials.UI.UserConsentVerifierAvailability, Windows.Security.Credentials.UI, ContentType=WindowsRuntime]
-[void][Windows.Security.Credentials.UI.UserConsentVerificationResult, Windows.Security.Credentials.UI, ContentType=WindowsRuntime]
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-})[0]
-function Await($WinRtTask, $ResultType) {
-    $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
-    $netTask.Wait(-1) | Out-Null
-    $netTask.Result
-}
-$avail = Await ([Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()) ([Windows.Security.Credentials.UI.UserConsentVerifierAvailability])
-if ($avail.ToString() -ne 'Available') {
-    Write-Output ("UNAVAILABLE:" + $avail.ToString())
-    exit 0
-}
-$res = Await ([Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($Msg)) ([Windows.Security.Credentials.UI.UserConsentVerificationResult])
-Write-Output ("RESULT:" + $res.ToString())
-"#;
+struct ComGuard(bool);
 
-    let output = Command::new("powershell")
-        .env("WAD_HELLO_MSG", prompt)
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
-        .output();
-
-    let Ok(out) = output else {
-        return HelloOutcome::Unavailable("PowerShell WinRT tidak tersedia".into());
-    };
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    parse_hello_stdout(&text)
-}
-
-pub fn parse_hello_stdout(stdout: &str) -> HelloOutcome {
-    for line in stdout.lines().rev() {
-        let trimmed = line.trim();
-        if let Some(res) = trimmed.strip_prefix("RESULT:") {
-            return match res {
-                "Verified" => HelloOutcome::Verified,
-                "Canceled" => HelloOutcome::Cancelled,
-                other => HelloOutcome::Unavailable(other.to_string()),
-            };
-        }
-        if let Some(reason) = trimmed.strip_prefix("UNAVAILABLE:") {
-            return HelloOutcome::Unavailable(reason.to_string());
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
         }
     }
-    HelloOutcome::Unavailable("Windows Hello tidak aktif di perangkat ini".into())
+}
+
+/// Prompts Windows Hello (Fingerprint / Face / PIN) directly via WinRT `UserConsentVerifier`.
+/// Always run on a background thread so the window event loop never blocks.
+pub fn verify_windows_hello(prompt: &str) -> HelloOutcome {
+    let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() });
+    match run_winrt_hello(prompt) {
+        Ok(o) => o,
+        Err(err) => HelloOutcome::Unavailable(format!("Windows Hello error: {}", err.message())),
+    }
+}
+
+fn run_winrt_hello(prompt: &str) -> windows_core::Result<HelloOutcome> {
+    let availability = UserConsentVerifier::CheckAvailabilityAsync()?.join()?;
+    if availability != UserConsentVerifierAvailability::Available {
+        return Ok(HelloOutcome::Unavailable(format_availability(availability)));
+    }
+    let result = UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(prompt))?.join()?;
+    Ok(map_verification_result(result))
+}
+
+pub fn map_verification_result(result: UserConsentVerificationResult) -> HelloOutcome {
+    match result {
+        UserConsentVerificationResult::Verified => HelloOutcome::Verified,
+        UserConsentVerificationResult::Canceled => HelloOutcome::Cancelled,
+        UserConsentVerificationResult::DeviceNotPresent => {
+            HelloOutcome::Unavailable("Perangkat Windows Hello tidak tersedia".into())
+        }
+        UserConsentVerificationResult::NotConfiguredForUser => {
+            HelloOutcome::Unavailable("Windows Hello belum diatur di akun Windows ini".into())
+        }
+        UserConsentVerificationResult::DisabledByPolicy => {
+            HelloOutcome::Unavailable("Windows Hello dinonaktifkan oleh kebijakan sistem".into())
+        }
+        UserConsentVerificationResult::DeviceBusy => {
+            HelloOutcome::Unavailable("Perangkat Windows Hello sedang sibuk".into())
+        }
+        UserConsentVerificationResult::RetriesExhausted => {
+            HelloOutcome::Unavailable("Terlalu banyak percobaan gagal".into())
+        }
+        _ => HelloOutcome::Unavailable("Verifikasi Windows Hello gagal".into()),
+    }
+}
+
+fn format_availability(avail: UserConsentVerifierAvailability) -> String {
+    match avail {
+        UserConsentVerifierAvailability::DeviceNotPresent => "DeviceNotPresent".into(),
+        UserConsentVerifierAvailability::NotConfiguredForUser => "NotConfiguredForUser".into(),
+        UserConsentVerifierAvailability::DisabledByPolicy => "DisabledByPolicy".into(),
+        UserConsentVerifierAvailability::DeviceBusy => "DeviceBusy".into(),
+        _ => "Unavailable".into(),
+    }
 }
 
 #[cfg(test)]
@@ -68,12 +82,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_windows_hello_outcomes_cleanly() {
-        assert_eq!(parse_hello_stdout("RESULT:Verified"), HelloOutcome::Verified);
-        assert_eq!(parse_hello_stdout("RESULT:Canceled"), HelloOutcome::Cancelled);
+    fn maps_winrt_verification_results_cleanly() {
         assert_eq!(
-            parse_hello_stdout("UNAVAILABLE:DeviceNotPresent"),
-            HelloOutcome::Unavailable("DeviceNotPresent".into())
+            map_verification_result(UserConsentVerificationResult::Verified),
+            HelloOutcome::Verified
         );
+        assert_eq!(
+            map_verification_result(UserConsentVerificationResult::Canceled),
+            HelloOutcome::Cancelled
+        );
+        assert!(matches!(
+            map_verification_result(UserConsentVerificationResult::NotConfiguredForUser),
+            HelloOutcome::Unavailable(_)
+        ));
     }
 }

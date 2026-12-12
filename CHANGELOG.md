@@ -2,6 +2,29 @@
 
 All notable changes to `wa-desktop-rust` are documented in this file.
 
+## [1.0.0] - 2026-12-12
+
+### Architecture Overhaul (Public 1.0 Release)
+* **100% Pure Rust Win32 & WinRT Core (Zero PowerShell / `cmd.exe`)**:
+  * Replaced PowerShell Toast scripts with native WinRT (`windows::UI::Notifications::ToastNotificationManager` + `XmlDocument`) and Win32 Registry APIs (`RegCreateKeyExW` / `RegSetValueExW`) for `AppUserModelId`.
+  * Replaced PowerShell Windows Hello invocation with native WinRT `UserConsentVerifier`.
+  * Replaced PowerShell WinForms dialogs with modern Windows 10/11 COM `IFileOpenDialog` (`FOS_PICKFOLDERS`) and `IFileSaveDialog`.
+  * Replaced `cmd /C start` and `explorer.exe` spawns with native `ShellExecuteW` and `SHOpenFolderAndSelectItems`.
+  * Replaced PowerShell `Compress-Archive` with a pure-Rust PKZIP 2.0 archive writer (`src/zip_writer.rs`) featuring IEEE CRC-32, RFC 1951 DEFLATE (Fixed Huffman + LZ77), UTF-8 filenames, and atomic writes.
+* **Embedded SQLite 3 WAL + FTS5 Local Vault (`src/sqlite.rs` + `src/vault.rs`)**:
+  * Dynamically binds Windows' built-in `winsqlite3.dll` (zero binary bloat) with WAL journaling, ACID transactions, and FTS5 full-text search up to 100,000 records.
+  * Automatically migrates legacy `portals.tsv`, `chats.tsv`, and `records.tsv` files on first open without losing data.
+* **Typed JSON v1 IPC Protocol (`src/ipc.rs`)**:
+  * Replaced tab/pipe delimited IPC strings and manual JSON string concatenation with strongly typed `serde` + `serde_json` envelopes (`{"op": "..."}`) and DTO payloads.
+* **Modular Codebase & Automated Test Suite**:
+  * Decomposed `src/main.rs` into focused modules (`src/ipc.rs`, `src/tray.rs`, `src/webview.rs`, `src/updater.rs`, `src/sqlite.rs`, `src/zip_writer.rs`).
+  * Replaced the monolithic 4,700-line `src/inject.js` with modular `frontend/` sources (`styles.css`, `pure.js`, `selectors.js`, `core.js`, `vault_idb.js`, `categorize.js`, `smart_search.js`, `multiselect.js`, `palette.js`, `bootstrap.js`) assembled at build time by `build.rs`.
+  * Centralized all WhatsApp Web DOM selectors into `frontend/selectors.js` with `getDomHealth()` diagnostics accessible via Command Palette (`Ctrl+K`).
+  * Added automated Node.js unit tests (`frontend/tests/frontend.test.mjs`) alongside 36 Rust unit tests.
+* **Release Engineering**:
+  * Added opt-in manual update checker using pure Windows WinHTTP (`src/updater.rs`, zero background telemetry).
+  * Added per-user Inno Setup Windows installer (`installer/setup.iss`) and automated tag-driven GitHub Actions Release workflow (`.github/workflows/release.yml`) with `SHA256SUMS.txt`.
+
 ## [0.8.0] - 2026-12-11
 
 ### Added

@@ -17,6 +17,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js (for frontend unit tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run frontend unit tests
+        run: node --test frontend/tests/frontend.test.mjs
+
       - name: Setup MSVC environment (for rc.exe resource compiler)
         uses: ilammy/msvc-dev-cmd@v1
 
@@ -28,21 +36,30 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit tests (warnings denied)
+      - name: Verify zero runtime PowerShell or cmd.exe spawns in src/
+        shell: pwsh
+        run: |
+          $hits = Select-String -Path src\*.rs -Pattern 'Command::new\("powershell|Command::new\("cmd'
+          if ($hits) {
+            $hits | ForEach-Object { Write-Error "$($_.Path):$($_.LineNumber): $($_.Line)" }
+            exit 1
+          }
+
+      - name: Run Rust unit tests (warnings denied)
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo test --locked
 
       - name: Run Clippy audit
         continue-on-error: true
-        run: cargo clippy --all-targets --locked
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Build release binary
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo build --release --locked
 
-      - name: Package Windows x64 ZIP artifact
+      - name: Package Windows x64 portable ZIP
         shell: pwsh
         run: |
           $stage = Join-Path $env:RUNNER_TEMP "wa-desktop-rust-pkg"

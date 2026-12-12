@@ -13,6 +13,7 @@ Thanks for taking the time to help improve `wa-desktop-rust`. All bug fixes, UI 
 3. Run tests and build:
    ```powershell
    cargo test
+   node --test frontend/tests/frontend.test.mjs
    cargo clippy --all-targets -- -D warnings
    cargo build --release
    ```
@@ -23,9 +24,11 @@ If you build with `x86_64-pc-windows-gnu`, make sure `windres` and `dlltool` (e.
 
 * **Keep it account-safe**: Never spoof WhatsApp Web headers/protocols, inject unofficial webpack internals, automate sending messages, or bypass WhatsApp security/privacy controls (view-once media, disappearing messages, encryption).
 * **Keep it lightweight**: Avoid adding heavy Rust crate dependencies when `std` or existing Win32 bindings already do the job cleanly.
-* **Match both Light and Dark themes**: Any UI added in `src/inject.js` must use the `--wad-*` CSS custom properties so it blends naturally with both WhatsApp Web Light and Dark modes.
+* **Zero shell subprocesses**: Never spawn `powershell.exe` or `cmd.exe` from Rust runtime code; use native Win32/WinRT APIs directly.
+* **Centralize DOM selectors**: Put any WhatsApp Web DOM selector inside `frontend/selectors.js` (never hardcode fragile WhatsApp selectors across multiple files).
+* **Match both Light and Dark themes**: Any UI added under `frontend/` (`frontend/styles.css` + modules) must use the `--wad-*` CSS custom properties so it blends naturally with both WhatsApp Web Light and Dark modes.
 * **Keep examples neutral**: Never commit personal phone numbers, personal group names, or local user paths in UI placeholders, tests, or documentation.
-* **Test your changes**: Add or update unit tests in the relevant Rust module (`src/*.rs`) and verify `cargo test` passes with zero compiler warnings.
+* **Test your changes**: Add or update unit tests in `src/*.rs` and `frontend/tests/frontend.test.mjs`, and verify both `cargo test` and `node --test frontend/tests/frontend.test.mjs` pass with zero warnings.
 
 ## Non-Goals (Will Not Be Merged)
 

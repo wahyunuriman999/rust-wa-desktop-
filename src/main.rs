@@ -2,6 +2,7 @@
 
 mod downloads;
 mod icon;
+mod ipc;
 mod lock;
 mod notify;
 mod phone;
@@ -11,14 +12,20 @@ mod protocol;
 mod security;
 mod settings;
 mod snippets;
+mod sqlite;
+mod tray;
 mod unread;
+mod updater;
 mod vault;
+mod webview;
+mod zip_writer;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use downloads::DownloadContext;
+use ipc::AppEvent;
 use lock::HelloOutcome;
 use platform::{APP_TITLE, Hotkey};
 use security::{NavigationDecision, classify_url};
@@ -31,381 +38,16 @@ use tao::{
     platform::windows::WindowExtWindows,
     window::{Icon as WindowIcon, UserAttentionType, Window, WindowBuilder},
 };
-use tray_icon::{
-    Icon as TrayIcon, MouseButton, MouseButtonState, TrayIcon as Tray, TrayIconBuilder,
-    TrayIconEvent,
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+use tray::{TrayController, TrayInit};
+use updater::UpdateCheckResult;
+use vault::Vault;
+use webview::{
+    WHATSAPP_WEB_URL, apply_runtime_profile, call_js_json, push_chats_sync, push_vault_stats,
+    select_category, show_download_toast, show_toast, sync_page_state,
 };
-use vault::{KnownChat, Vault, js_escape};
-use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    ICoreWebView2_8, ICoreWebView2_19,
-};
-use windows_core::{BOOL, Interface};
-use wry::{
-    BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, PermissionKind,
-    PermissionResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
-    WebViewExtWindows,
-};
+use wry::{WebContext, WebView};
 
-const WHATSAPP_WEB_URL: &str = "https://web.whatsapp.com/";
-const INJECT_SCRIPT: &str = include_str!("inject.js");
-
-// Modern Edge user-agent avoids WhatsApp Web's "browser not supported" gate on custom WebView2 hosts.
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
-
-// Passing custom args replaces wry's defaults, so its defaults are repeated here first,
-// plus WebRTC hardware decode, mDNS IP privacy, and background media stability for calls.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-     --autoplay-policy=no-user-gesture-required \
-     --enable-smooth-scrolling \
-     --enable-gpu-rasterization \
-     --enable-zero-copy \
-     --enable-accelerated-video-decode \
-     --disable-background-media-suspend \
-     --enable-webrtc-hide-local-ips-with-mdns";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum AppEvent {
-    ShowWindow,
-    ToggleWindow,
-    OpenPalette,
-    OpenSmartSearch,
-    TogglePrivacy,
-    ToggleFocus,
-    ToggleAlwaysOnTop,
-    ToggleCaptureShield,
-    ToggleMiniMode,
-    ToggleAppLock,
-    ToggleTaskbarFlash,
-    LockNow,
-    RequestHelloUnlock,
-    HelloFinished(HelloOutcome),
-    OpenSecondAccount,
-    TrimRamNow,
-    OpenDownloads,
-    OpenVaultDir,
-    PickDownloadDir,
-    DownloadDirPicked(Option<PathBuf>),
-    ResetDownloadDir,
-    ToggleDownloadAsk,
-    ToggleDownloadOrganize,
-    ToggleDownloadAutoOpen,
-    OpenNextDownload,
-    ZipBatchStart(usize, String),
-    ZipBatchFinalize,
-    ZipBatchFinished(Option<PathBuf>, usize),
-    ExportSelectedText(String, String),
-    SaveBookmark(String, bool, String),
-    OpenLocalFile(String),
-    RevealLocalFile(String),
-    NativeNotify(String, String),
-    CallStateChanged(bool),
-    DownloadFinished(Option<PathBuf>, bool),
-    SetAccount(String),
-    ActiveChatChanged(String, bool),
-    CreatePortal(String, String),
-    CreatePortalFull(String, String, Vec<String>, Vec<String>),
-    UpdatePortal(String, String, String),
-    UpdatePortalFull(String, String, String, Vec<String>, Vec<String>),
-    DeletePortal(String),
-    TogglePortalChat(String, String),
-    TogglePortalPin(String, String),
-    TogglePortalMute(String),
-    VaultIngest(String),
-    VaultChats(String),
-    VaultSearch(String),
-    PanicBossKey,
-    ToggleAutostart,
-    ZoomDelta(i16),
-    ZoomReset,
-    OpenPhone(String),
-    AddSnippet(String, String),
-    DeleteSnippet(usize),
-    Reload,
-    Quit,
-    TitleChanged(String),
-    PageLoaded,
-}
-
-fn parse_ipc_command(body: &str) -> Option<AppEvent> {
-    if let Some(rest) = body.strip_prefix("native_notify:") {
-        let (title, msg) = rest.split_once('\t')?;
-        return Some(AppEvent::NativeNotify(title.to_string(), msg.to_string()));
-    }
-    if let Some(flag) = body.strip_prefix("call_state:") {
-        return Some(AppEvent::CallStateChanged(flag == "1"));
-    }
-    if let Some(acc) = body.strip_prefix("set_account:") {
-        return Some(AppEvent::SetAccount(acc.to_string()));
-    }
-    if let Some(rest) = body.strip_prefix("active_chat:") {
-        let (chat, grp) = rest.split_once('\t').unwrap_or((rest, "0"));
-        return Some(AppEvent::ActiveChatChanged(chat.to_string(), grp == "1"));
-    }
-    if let Some(rest) = body.strip_prefix("portal_create_full:") {
-        let parts: Vec<&str> = rest.splitn(4, '\t').collect();
-        let name = parts.first().copied().unwrap_or("").to_string();
-        let kw = parts.get(1).copied().unwrap_or("").to_string();
-        let chats = parts
-            .get(2)
-            .copied()
-            .unwrap_or("")
-            .split('|')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        let pins = parts
-            .get(3)
-            .copied()
-            .unwrap_or("")
-            .split('|')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        return Some(AppEvent::CreatePortalFull(name, kw, chats, pins));
-    }
-    if let Some(rest) = body.strip_prefix("portal_update_full:") {
-        let parts: Vec<&str> = rest.splitn(5, '\t').collect();
-        let id = parts.first().copied()?.to_string();
-        let name = parts.get(1).copied()?.to_string();
-        let kw = parts.get(2).copied().unwrap_or("").to_string();
-        let chats = parts
-            .get(3)
-            .copied()
-            .unwrap_or("")
-            .split('|')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        let pins = parts
-            .get(4)
-            .copied()
-            .unwrap_or("")
-            .split('|')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        return Some(AppEvent::UpdatePortalFull(id, name, kw, chats, pins));
-    }
-    if let Some(rest) = body.strip_prefix("portal_create:") {
-        let (name, kw) = rest.split_once('\t').unwrap_or((rest, ""));
-        return Some(AppEvent::CreatePortal(name.to_string(), kw.to_string()));
-    }
-    if let Some(rest) = body.strip_prefix("portal_update:") {
-        let mut parts = rest.splitn(3, '\t');
-        let id = parts.next()?.to_string();
-        let name = parts.next()?.to_string();
-        let kw = parts.next().unwrap_or("").to_string();
-        return Some(AppEvent::UpdatePortal(id, name, kw));
-    }
-    if let Some(id) = body.strip_prefix("portal_delete:") {
-        return Some(AppEvent::DeletePortal(id.to_string()));
-    }
-    if let Some(rest) = body.strip_prefix("portal_toggle_chat:") {
-        let (id, chat) = rest.split_once('\t')?;
-        return Some(AppEvent::TogglePortalChat(id.to_string(), chat.to_string()));
-    }
-    if let Some(rest) = body.strip_prefix("portal_toggle_pin:") {
-        let (id, chat) = rest.split_once('\t')?;
-        return Some(AppEvent::TogglePortalPin(id.to_string(), chat.to_string()));
-    }
-    if let Some(id) = body.strip_prefix("portal_toggle_mute:") {
-        return Some(AppEvent::TogglePortalMute(id.to_string()));
-    }
-    if let Some(payload) = body.strip_prefix("vault_ingest:") {
-        return Some(AppEvent::VaultIngest(payload.to_string()));
-    }
-    if let Some(payload) = body.strip_prefix("vault_chats:") {
-        return Some(AppEvent::VaultChats(payload.to_string()));
-    }
-    if let Some(payload) = body.strip_prefix("vault_search:") {
-        return Some(AppEvent::VaultSearch(payload.to_string()));
-    }
-    if let Some(rest) = body.strip_prefix("zip_batch_start:") {
-        let (cnt_str, label) = rest.split_once('\t').unwrap_or((rest, "WhatsApp_Files"));
-        let expected = cnt_str.trim().parse::<usize>().ok()?.clamp(1, 100);
-        return Some(AppEvent::ZipBatchStart(expected, label.to_string()));
-    }
-    if let Some(rest) = body.strip_prefix("export_text:") {
-        let (chat, raw_text) = rest.split_once('\t')?;
-        let text = raw_text.replace("\\n", "\n");
-        return Some(AppEvent::ExportSelectedText(chat.to_string(), text));
-    }
-    if let Some(rest) = body.strip_prefix("save_bookmark:") {
-        let mut parts = rest.splitn(3, '\t');
-        let chat = parts.next()?.to_string();
-        let is_group = parts.next()? == "1";
-        let raw_text = parts.next()?.replace("\\n", "\n");
-        return Some(AppEvent::SaveBookmark(chat, is_group, raw_text));
-    }
-    if let Some(path) = body.strip_prefix("open_file:") {
-        return Some(AppEvent::OpenLocalFile(path.to_string()));
-    }
-    if let Some(path) = body.strip_prefix("reveal_file:") {
-        return Some(AppEvent::RevealLocalFile(path.to_string()));
-    }
-    if let Some(phone_raw) = body.strip_prefix("open_phone:") {
-        return Some(AppEvent::OpenPhone(phone_raw.to_string()));
-    }
-    if let Some(rest) = body.strip_prefix("add_snippet:") {
-        let (title, raw_body) = rest.split_once('\t')?;
-        let unescaped_body = raw_body.replace("\\n", "\n");
-        return Some(AppEvent::AddSnippet(title.to_string(), unescaped_body));
-    }
-    if let Some(idx_str) = body.strip_prefix("delete_snippet:") {
-        let idx = idx_str.parse::<usize>().ok()?;
-        return Some(AppEvent::DeleteSnippet(idx));
-    }
-    match body {
-        "toggle_privacy" => Some(AppEvent::TogglePrivacy),
-        "toggle_focus" => Some(AppEvent::ToggleFocus),
-        "toggle_aot" => Some(AppEvent::ToggleAlwaysOnTop),
-        "toggle_capture_shield" => Some(AppEvent::ToggleCaptureShield),
-        "toggle_mini" => Some(AppEvent::ToggleMiniMode),
-        "toggle_taskbar_flash" => Some(AppEvent::ToggleTaskbarFlash),
-        "lock_now" => Some(AppEvent::LockNow),
-        "unlock_hello" => Some(AppEvent::RequestHelloUnlock),
-        "open_second_account" => Some(AppEvent::OpenSecondAccount),
-        "trim_ram" => Some(AppEvent::TrimRamNow),
-        "open_downloads" => Some(AppEvent::OpenDownloads),
-        "open_vault_dir" => Some(AppEvent::OpenVaultDir),
-        "pick_download_dir" => Some(AppEvent::PickDownloadDir),
-        "reset_download_dir" => Some(AppEvent::ResetDownloadDir),
-        "toggle_download_ask" => Some(AppEvent::ToggleDownloadAsk),
-        "toggle_download_organize" => Some(AppEvent::ToggleDownloadOrganize),
-        "toggle_download_auto_open" => Some(AppEvent::ToggleDownloadAutoOpen),
-        "open_next_download" => Some(AppEvent::OpenNextDownload),
-        "zip_batch_finalize" => Some(AppEvent::ZipBatchFinalize),
-        "panic_boss" => Some(AppEvent::PanicBossKey),
-        "zoom_in" => Some(AppEvent::ZoomDelta(10)),
-        "zoom_out" => Some(AppEvent::ZoomDelta(-10)),
-        "zoom_reset" => Some(AppEvent::ZoomReset),
-        "reload" => Some(AppEvent::Reload),
-        _ => None,
-    }
-}
-
-fn handle_url_navigation(url: &str) -> bool {
-    match classify_url(url) {
-        NavigationDecision::AllowInApp => true,
-        NavigationDecision::OpenExternal => {
-            platform::open_external_url(url);
-            false
-        }
-        NavigationDecision::Block => false,
-    }
-}
-
-/// Grants media/screen-share/notification permissions strictly inside the allowlisted
-/// WhatsApp Web domain so voice calls, video calls, and call screen sharing work smoothly.
-fn permission_policy(kind: PermissionKind) -> PermissionResponse {
-    match kind {
-        PermissionKind::Microphone
-        | PermissionKind::Camera
-        | PermissionKind::DisplayCapture
-        | PermissionKind::Notifications
-        | PermissionKind::ClipboardRead => PermissionResponse::Allow,
-        PermissionKind::Geolocation | PermissionKind::Midi | PermissionKind::Sensors => {
-            PermissionResponse::Deny
-        }
-        _ => PermissionResponse::Default,
-    }
-}
-
-fn is_webview_playing_audio(webview: &WebView) -> bool {
-    unsafe {
-        let Ok(core) = webview.controller().CoreWebView2() else {
-            return false;
-        };
-        let Ok(v8) = core.cast::<ICoreWebView2_8>() else {
-            return false;
-        };
-        let mut playing = BOOL(0);
-        v8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool()
-    }
-}
-
-/// Applies WebView2 memory target and Windows EcoQoS + child RAM trimming.
-/// Never throttles CPU/RAM or mutes audio while a voice/video call is active.
-fn apply_runtime_profile(webview: &WebView, active: bool, muted: bool, in_call: bool) {
-    let keep_high_perf = active || in_call || is_webview_playing_audio(webview);
-    let effective_mute = muted && !in_call;
-
-    unsafe {
-        let Ok(core) = webview.controller().CoreWebView2() else {
-            return;
-        };
-        if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
-            let level = if keep_high_perf {
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-            } else {
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-            };
-            let _ = v19.SetMemoryUsageTargetLevel(level);
-        }
-        if let Ok(v8) = core.cast::<ICoreWebView2_8>() {
-            let _ = v8.SetIsMuted(effective_mute);
-        }
-    }
-    let _ = power::set_efficiency_mode(!keep_high_perf);
-}
-
-fn sync_page_state(
-    webview: &WebView,
-    settings: &Settings,
-    snippets: &SnippetStore,
-    vault: &Vault,
-    mini: bool,
-    locked: bool,
-) {
-    let dl_root = downloads::effective_download_root(settings);
-    let (v_msgs, v_files) = vault.stats();
-    let js = format!(
-        "window.__wadSync && window.__wadSync({{privacy:{},focus:{},aot:{},captureShield:{},mini:{},locked:{},appLock:{},zoom:{},taskbarFlash:{},downloadDir:\"{}\",downloadAsk:{},downloadOrganize:{},downloadAutoOpen:{},snippets:{},portals:{},vaultChats:{},localFiles:{},vaultAccount:\"{}\",vaultMessages:{},vaultFiles:{}}});",
-        settings.privacy || locked,
-        settings.focus || locked,
-        settings.always_on_top,
-        settings.capture_shield,
-        mini,
-        locked,
-        settings.app_lock,
-        settings.zoom_percent,
-        settings.taskbar_flash,
-        js_escape(&dl_root.to_string_lossy()),
-        settings.download_ask_each_time,
-        settings.download_organize_by_portal,
-        settings.download_auto_open,
-        snippets.to_js_array(),
-        vault.portals_to_js(),
-        vault.chats_to_js(),
-        vault.local_files_to_js(),
-        js_escape(vault.account_label()),
-        v_msgs,
-        v_files,
-    );
-    let _ = webview.evaluate_script(&js);
-    let _ = webview.zoom(settings.zoom_factor());
-}
-
-fn show_toast(webview: &WebView, message: &str) {
-    let escaped = js_escape(message);
-    let _ = webview.evaluate_script(&format!(
-        "window.__wadToast && window.__wadToast(\"{escaped}\");"
-    ));
-}
-
-fn show_download_toast(webview: &WebView, message: &str, file_path: &Path) {
-    let msg_esc = js_escape(message);
-    let path_esc = js_escape(&file_path.to_string_lossy());
-    let _ = webview.evaluate_script(&format!(
-        "window.__wadToast && window.__wadToast(\"{msg_esc}\", \"{path_esc}\");"
-    ));
-}
+const INJECT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/inject.bundle.js"));
 
 fn sync_download_context(
     dl_ctx: &Arc<Mutex<DownloadContext>>,
@@ -438,39 +80,6 @@ fn profile_window_title(profile: &str) -> String {
     }
 }
 
-fn tray_tooltip(
-    base_title: &str,
-    unread: u32,
-    settings: &Settings,
-    locked: bool,
-    in_call: bool,
-) -> String {
-    let mut tooltip = base_title.to_string();
-    if in_call {
-        tooltip.push_str(" - Dalam panggilan");
-    }
-    if locked {
-        tooltip.push_str(" - Terkunci (Windows Hello)");
-        return tooltip;
-    }
-    if unread > 0 && !settings.privacy {
-        tooltip.push_str(&format!(" - {unread} chat belum dibaca"));
-    }
-    if settings.capture_shield {
-        tooltip.push_str(" - Anti-Screenshot");
-    }
-    if settings.always_on_top {
-        tooltip.push_str(" - Always on Top");
-    }
-    if settings.focus {
-        tooltip.push_str(" - Mode Fokus");
-    }
-    if settings.privacy {
-        tooltip.push_str(" - Privacy Shield");
-    }
-    tooltip
-}
-
 fn update_window_title(
     window: &Window,
     base_title: &str,
@@ -483,10 +92,6 @@ fn update_window_title(
     } else {
         window.set_title(base_title);
     }
-}
-
-fn make_tray_icon(rgba: &[u8]) -> Option<TrayIcon> {
-    TrayIcon::from_rgba(rgba.to_vec(), icon::ICON_SIZE, icon::ICON_SIZE).ok()
 }
 
 fn is_on_screen(event_loop: &EventLoop<AppEvent>, geometry: &WindowGeometry) -> bool {
@@ -637,189 +242,20 @@ fn main() -> wry::Result<()> {
     platform::set_dark_titlebar(hwnd, true);
     platform::set_capture_shield(hwnd, settings.capture_shield);
 
-    let show_item = MenuItem::new("Buka WhatsApp   (Ctrl+Alt+W)", true, None);
-    let smart_search_item = MenuItem::new("Cari Pintar & Brankas   (Ctrl+Shift+F)", true, None);
-    let palette_item = MenuItem::new("Command Palette & Chat Cepat   (Ctrl+K)", true, None);
-    let second_acc_item = MenuItem::new("Buka Akun ke-2 (Multi-Akun)", true, None);
-    let privacy_item = CheckMenuItem::new(
-        "Privacy Shield: blur chat   (Ctrl+Alt+P)",
-        true,
-        settings.privacy,
-        None,
-    );
-    let capture_item = CheckMenuItem::new(
-        "Anti-Screenshot / Share Screen Shield",
-        true,
-        settings.capture_shield,
-        None,
-    );
-    let focus_item = CheckMenuItem::new(
-        "Mode Fokus: senyapkan notifikasi",
-        true,
-        settings.focus,
-        None,
-    );
-    let lock_toggle_item = CheckMenuItem::new(
-        "Kunci Otomatis (Windows Hello)",
-        true,
-        settings.app_lock,
-        None,
-    );
-    let lock_now_item = MenuItem::new("Kunci Sekarang   (Ctrl+Alt+L)", true, None);
-    let dl_open_item = MenuItem::new("Buka Folder Unduhan", true, None);
-    let dl_pick_item = MenuItem::new("Pilih Folder Unduhan Default...", true, None);
-    let dl_ask_item = CheckMenuItem::new(
-        "Tanya Lokasi Setiap Unduh (Save As)",
-        true,
-        settings.download_ask_each_time,
-        None,
-    );
-    let dl_org_item = CheckMenuItem::new(
-        "Auto-Rapi Folder per Categorize & Chat",
-        true,
-        settings.download_organize_by_portal,
-        None,
-    );
-    let aot_item = CheckMenuItem::new(
-        "Always on Top   (Ctrl+Alt+T)",
-        true,
-        settings.always_on_top,
-        None,
-    );
-    let mini_item = CheckMenuItem::new("Mini Floating Mode", true, false, None);
-    let trim_ram_item = MenuItem::new("Hemat RAM Sekarang (EcoQoS Trim)", true, None);
-    let panic_item = MenuItem::new("Boss Panic Hide   (Ctrl+Alt+X)", true, None);
     let mut autostart = platform::autostart_enabled();
-    let autostart_item = CheckMenuItem::new(
-        "Buka otomatis saat Windows menyala",
-        true,
-        autostart,
-        None,
-    );
-    let reload_item = MenuItem::new("Muat ulang", true, None);
-    let quit_item = MenuItem::new("Keluar", true, None);
-
-    let tray_menu = Menu::new();
-    let _ = tray_menu.append(&show_item);
-    let _ = tray_menu.append(&smart_search_item);
-    let _ = tray_menu.append(&palette_item);
-    if is_primary {
-        let _ = tray_menu.append(&second_acc_item);
-    }
-    let _ = tray_menu.append(&PredefinedMenuItem::separator());
-    let _ = tray_menu.append(&dl_open_item);
-    let _ = tray_menu.append(&dl_pick_item);
-    let _ = tray_menu.append(&dl_ask_item);
-    let _ = tray_menu.append(&dl_org_item);
-    let _ = tray_menu.append(&PredefinedMenuItem::separator());
-    let _ = tray_menu.append(&privacy_item);
-    let _ = tray_menu.append(&capture_item);
-    let _ = tray_menu.append(&focus_item);
-    let _ = tray_menu.append(&lock_toggle_item);
-    let _ = tray_menu.append(&lock_now_item);
-    let _ = tray_menu.append(&PredefinedMenuItem::separator());
-    let _ = tray_menu.append(&aot_item);
-    let _ = tray_menu.append(&mini_item);
-    let _ = tray_menu.append(&trim_ram_item);
-    let _ = tray_menu.append(&panic_item);
-    let _ = tray_menu.append(&PredefinedMenuItem::separator());
-    if is_primary {
-        let _ = tray_menu.append(&autostart_item);
-    }
-    let _ = tray_menu.append(&reload_item);
-    let _ = tray_menu.append(&quit_item);
-
     let mut locked = settings.app_lock;
     let mut in_call = false;
 
-    let tray: Tray = TrayIconBuilder::new()
-        .with_menu(Box::new(tray_menu))
-        .with_tooltip(tray_tooltip(&base_title, 0, &settings, locked, in_call))
-        .with_icon(make_tray_icon(&icon_plain).expect("valid tray icon"))
-        .build()
-        .expect("build tray icon");
-
-    let ids = (
-        show_item.id().clone(),
-        smart_search_item.id().clone(),
-        palette_item.id().clone(),
-        second_acc_item.id().clone(),
-        dl_open_item.id().clone(),
-        dl_pick_item.id().clone(),
-        dl_ask_item.id().clone(),
-        dl_org_item.id().clone(),
-        privacy_item.id().clone(),
-        capture_item.id().clone(),
-        focus_item.id().clone(),
-        lock_toggle_item.id().clone(),
-        lock_now_item.id().clone(),
-        aot_item.id().clone(),
-        mini_item.id().clone(),
-        trim_ram_item.id().clone(),
-        panic_item.id().clone(),
-        autostart_item.id().clone(),
-        reload_item.id().clone(),
-        quit_item.id().clone(),
-    );
-    let menu_proxy = proxy.clone();
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        let app_event = if event.id == ids.0 {
-            AppEvent::ShowWindow
-        } else if event.id == ids.1 {
-            AppEvent::OpenSmartSearch
-        } else if event.id == ids.2 {
-            AppEvent::OpenPalette
-        } else if event.id == ids.3 {
-            AppEvent::OpenSecondAccount
-        } else if event.id == ids.4 {
-            AppEvent::OpenDownloads
-        } else if event.id == ids.5 {
-            AppEvent::PickDownloadDir
-        } else if event.id == ids.6 {
-            AppEvent::ToggleDownloadAsk
-        } else if event.id == ids.7 {
-            AppEvent::ToggleDownloadOrganize
-        } else if event.id == ids.8 {
-            AppEvent::TogglePrivacy
-        } else if event.id == ids.9 {
-            AppEvent::ToggleCaptureShield
-        } else if event.id == ids.10 {
-            AppEvent::ToggleFocus
-        } else if event.id == ids.11 {
-            AppEvent::ToggleAppLock
-        } else if event.id == ids.12 {
-            AppEvent::LockNow
-        } else if event.id == ids.13 {
-            AppEvent::ToggleAlwaysOnTop
-        } else if event.id == ids.14 {
-            AppEvent::ToggleMiniMode
-        } else if event.id == ids.15 {
-            AppEvent::TrimRamNow
-        } else if event.id == ids.16 {
-            AppEvent::PanicBossKey
-        } else if event.id == ids.17 {
-            AppEvent::ToggleAutostart
-        } else if event.id == ids.18 {
-            AppEvent::Reload
-        } else if event.id == ids.19 {
-            AppEvent::Quit
-        } else {
-            return;
-        };
-        let _ = menu_proxy.send_event(app_event);
-    })));
-
-    let tray_proxy = proxy.clone();
-    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
-            let _ = tray_proxy.send_event(AppEvent::ShowWindow);
-        }
-    }));
+    let mut tray = TrayController::build(TrayInit {
+        base_title: &base_title,
+        is_primary,
+        settings: &settings,
+        autostart,
+        locked,
+        icon_plain,
+        icon_badge,
+        proxy: proxy.clone(),
+    });
 
     if is_primary {
         let hotkey_proxy = proxy.clone();
@@ -839,78 +275,15 @@ fn main() -> wry::Result<()> {
         let _ = instance_proxy.send_event(AppEvent::ShowWindow);
     });
 
-    let ipc_proxy = proxy.clone();
-    let title_proxy = proxy.clone();
-    let load_proxy = proxy.clone();
-    let dl_proxy = proxy.clone();
-    let pick_proxy = proxy.clone();
-    let zip_proxy = proxy.clone();
-    let hello_proxy = proxy;
-    let dl_ctx_cb = Arc::clone(&dl_ctx);
-
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_url(&initial_url)
-        .with_user_agent(USER_AGENT)
-        .with_initialization_script_for_main_only(INJECT_SCRIPT, true)
-        .with_background_color((17, 27, 33, 255))
-        .with_autoplay(true)
-        .with_clipboard(true)
-        .with_accept_first_mouse(true)
-        .with_focused(!start_hidden)
-        .with_back_forward_navigation_gestures(false)
-        .with_background_throttling(BackgroundThrottlingPolicy::Throttle)
-        .with_devtools(cfg!(debug_assertions))
-        .with_permission_handler(permission_policy)
-        .with_download_started_handler(move |_url, dest_path| {
-            let snapshot = dl_ctx_cb.lock().map(|c| c.clone()).ok();
-            let Some(ctx) = snapshot else {
-                return true;
-            };
-            let default_target = downloads::resolve_download_target(
-                &ctx.root_dir,
-                ctx.active_portal.as_deref(),
-                ctx.active_chat.as_deref(),
-                ctx.organize_by_portal,
-                dest_path,
-            );
-            if ctx.ask_each_time && !ctx.batch_silent {
-                if let Some(chosen) = downloads::pick_save_file_dialog(&default_target) {
-                    if let Some(parent) = chosen.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    *dest_path = chosen;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                *dest_path = default_target;
-                true
-            }
-        })
-        .with_download_completed_handler(move |_url, path, success| {
-            let _ = dl_proxy.send_event(AppEvent::DownloadFinished(path, success));
-        })
-        .with_ipc_handler(move |req| {
-            if let Some(ev) = parse_ipc_command(req.body()) {
-                let _ = ipc_proxy.send_event(ev);
-            }
-        })
-        .with_navigation_handler(|url| handle_url_navigation(&url))
-        .with_new_window_req_handler(|url, _features| {
-            let _ = handle_url_navigation(&url);
-            NewWindowResponse::Deny
-        })
-        .with_document_title_changed_handler(move |title| {
-            let _ = title_proxy.send_event(AppEvent::TitleChanged(title));
-        })
-        .with_on_page_load_handler(move |event, _url| {
-            if matches!(event, PageLoadEvent::Finished) {
-                let _ = load_proxy.send_event(AppEvent::PageLoaded);
-            }
-        })
-        .with_additional_browser_args(BROWSER_ARGS)
-        .build(&window)?;
+    let webview = webview::build_webview(
+        &window,
+        &mut web_context,
+        &initial_url,
+        INJECT_SCRIPT,
+        start_hidden,
+        Arc::clone(&dl_ctx),
+        proxy.clone(),
+    )?;
 
     if start_hidden {
         hide_to_tray(&window, &webview, &settings, locked, in_call);
@@ -918,14 +291,19 @@ fn main() -> wry::Result<()> {
         apply_runtime_profile(&webview, true, settings.focus || locked, in_call);
     }
 
+    let pick_proxy = proxy.clone();
+    let zip_proxy = proxy.clone();
+    let hello_proxy = proxy.clone();
+    let update_proxy = proxy;
+
     let mut unread: u32 = 0;
-    let mut badge_shown = false;
     let mut window_focused = !start_hidden;
     let mut mini_mode = false;
     let mut pre_mini_geometry: Option<WindowGeometry> = None;
     let mut pre_mini_aot = settings.always_on_top;
     let mut hello_in_flight = false;
     let mut folder_pick_in_flight = false;
+    let mut update_check_in_flight = false;
     let mut active_chat = String::new();
     let mut active_chat_is_group = false;
     let mut open_next_armed: Option<Instant> = None;
@@ -938,7 +316,6 @@ fn main() -> wry::Result<()> {
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-
         let mut refresh_tray = false;
 
         match event {
@@ -1087,21 +464,14 @@ fn main() -> wry::Result<()> {
                                     let zp = zip_proxy.clone();
                                     show_toast(&webview, &format!("Mengemas {count} file ke ZIP..."));
                                     std::thread::spawn(move || {
-                                        let created =
-                                            downloads::create_zip_archive(&dest_dir, &label, &files);
+                                        let created = downloads::create_zip_archive(
+                                            &dest_dir, &label, &files,
+                                        );
                                         let _ = zp.send_event(AppEvent::ZipBatchFinished(
                                             created, count,
                                         ));
                                     });
                                 }
-                                sync_page_state(
-                                    &webview,
-                                    &settings,
-                                    &snippet_store,
-                                    &vault,
-                                    mini_mode,
-                                    locked,
-                                );
                             } else {
                                 let should_open = settings.download_auto_open
                                     || open_next_armed
@@ -1132,15 +502,15 @@ fn main() -> wry::Result<()> {
                                         settings.focus || in_call,
                                     );
                                 }
-                                sync_page_state(
-                                    &webview,
-                                    &settings,
-                                    &snippet_store,
-                                    &vault,
-                                    mini_mode,
-                                    locked,
-                                );
                             }
+                            sync_page_state(
+                                &webview,
+                                &settings,
+                                &snippet_store,
+                                &vault,
+                                mini_mode,
+                                locked,
+                            );
                         } else {
                             show_toast(&webview, "Unduhan berhasil disimpan");
                         }
@@ -1198,7 +568,7 @@ fn main() -> wry::Result<()> {
                 }
                 AppEvent::ToggleDownloadAsk => {
                     settings.download_ask_each_time = !settings.download_ask_each_time;
-                    dl_ask_item.set_checked(settings.download_ask_each_time);
+                    tray.dl_ask_item.set_checked(settings.download_ask_each_time);
                     settings.save(&settings_path);
                     sync_download_context(&dl_ctx, &settings, &vault, &active_chat);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
@@ -1213,7 +583,8 @@ fn main() -> wry::Result<()> {
                 }
                 AppEvent::ToggleDownloadOrganize => {
                     settings.download_organize_by_portal = !settings.download_organize_by_portal;
-                    dl_org_item.set_checked(settings.download_organize_by_portal);
+                    tray.dl_org_item
+                        .set_checked(settings.download_organize_by_portal);
                     settings.save(&settings_path);
                     sync_download_context(&dl_ctx, &settings, &vault, &active_chat);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
@@ -1329,7 +700,8 @@ fn main() -> wry::Result<()> {
                     } else {
                         chat.trim()
                     };
-                    if let Some(txt_path) = downloads::save_text_export(&root, chat_label, &content) {
+                    if let Some(txt_path) = downloads::save_text_export(&root, chat_label, &content)
+                    {
                         vault.record_downloaded_file(chat_label, active_chat_is_group, &txt_path);
                         let name = txt_path
                             .file_name()
@@ -1413,15 +785,14 @@ fn main() -> wry::Result<()> {
                             mini_mode,
                             locked,
                         );
-                        let id_esc = js_escape(&id);
-                        let _ = webview.evaluate_script(&format!(
-                            "window.__wadSelectCategory && window.__wadSelectCategory(\"{id_esc}\");"
-                        ));
+                        select_category(&webview, &id);
                         show_toast(&webview, &format!("Categorize \"{}\" dibuat", name.trim()));
                     }
                 }
                 AppEvent::CreatePortalFull(name, keywords, chats, pins) => {
-                    if let Some(id) = vault.create_portal_with_members(&name, &keywords, &chats, &pins) {
+                    if let Some(id) =
+                        vault.create_portal_with_members(&name, &keywords, &chats, &pins)
+                    {
                         sync_download_context(&dl_ctx, &settings, &vault, &active_chat);
                         sync_page_state(
                             &webview,
@@ -1431,10 +802,7 @@ fn main() -> wry::Result<()> {
                             mini_mode,
                             locked,
                         );
-                        let id_esc = js_escape(&id);
-                        let _ = webview.evaluate_script(&format!(
-                            "window.__wadSelectCategory && window.__wadSelectCategory(\"{id_esc}\");"
-                        ));
+                        select_category(&webview, &id);
                         show_toast(
                             &webview,
                             &format!("Categorize \"{}\" dibuat ({} chat)", name.trim(), chats.len()),
@@ -1468,7 +836,11 @@ fn main() -> wry::Result<()> {
                         );
                         show_toast(
                             &webview,
-                            &format!("Categorize \"{}\" disimpan ({} chat)", name.trim(), chats.len()),
+                            &format!(
+                                "Categorize \"{}\" disimpan ({} chat)",
+                                name.trim(),
+                                chats.len()
+                            ),
                         );
                     }
                 }
@@ -1543,97 +915,99 @@ fn main() -> wry::Result<()> {
                         );
                     }
                 }
-                AppEvent::VaultIngest(payload) => {
+                AppEvent::VaultIngestItems(items) => {
                     let mut added_count = 0usize;
-                    for line in payload.lines() {
-                        let parts: Vec<&str> = line.split('\t').collect();
-                        if parts.len() < 8 {
-                            continue;
-                        }
-                        let chat = parts[0];
-                        let is_group = parts[1] == "1";
-                        let sender = parts[2];
-                        let date_ymd = parts[3];
-                        let time_hm = parts[4];
-                        let kind = parts[5];
-                        let file_name = parts[6];
-                        let text = parts[7];
+                    for item in items {
                         if vault.ingest_message(
-                            chat, is_group, sender, text, date_ymd, time_hm, kind, file_name,
+                            &item.chat,
+                            item.is_group,
+                            &item.sender,
+                            &item.text,
+                            &item.date_ymd,
+                            &item.time_hm,
+                            &item.kind,
+                            &item.file_name,
                         ) {
                             added_count += 1;
                         }
                     }
                     if added_count > 0 {
-                        let (msgs, files) = vault.stats();
-                        let acc = js_escape(vault.account_label());
-                        let _ = webview.evaluate_script(&format!(
-                            "window.__wadVaultStats && window.__wadVaultStats(\"{acc}\",{msgs},{files});"
-                        ));
-                        if added_count >= 10 || last_vault_flush.elapsed() >= Duration::from_secs(3) {
+                        push_vault_stats(&webview, &vault);
+                        if added_count >= 10 || last_vault_flush.elapsed() >= Duration::from_secs(3)
+                        {
                             vault.flush_records();
                             last_vault_flush = Instant::now();
                         }
                     }
                 }
-                AppEvent::VaultChats(payload) => {
+                AppEvent::VaultChatsItems(chats) => {
                     let mut changed = false;
-                    for line in payload.lines() {
-                        let parts: Vec<&str> = line.split('\t').collect();
-                        if parts.len() < 7 {
-                            continue;
-                        }
-                        let chat = KnownChat {
-                            title: parts[0].to_string(),
-                            is_group: parts[1] == "1",
-                            community: parts[2].to_string(),
-                            preview: parts[3].to_string(),
-                            time_hm: parts[4].to_string(),
-                            last_ts: parts[5].parse::<i64>().unwrap_or(0),
-                            unread: parts[6].parse::<u32>().unwrap_or(0),
-                        };
+                    for chat in chats {
                         if vault.upsert_chat(chat) {
                             changed = true;
                         }
                     }
                     if changed {
                         vault.flush_chats();
-                        let chats_js = vault.chats_to_js();
-                        let _ = webview.evaluate_script(&format!(
-                            "window.__wadChatsSync && window.__wadChatsSync({chats_js});"
-                        ));
+                        push_chats_sync(&webview, &vault);
                     }
                 }
-                AppEvent::VaultSearch(payload) => {
+                AppEvent::VaultSearchReq(req) => {
                     vault.flush_records();
                     last_vault_flush = Instant::now();
-                    let parts: Vec<&str> = payload.split('\t').collect();
-                    let raw_text = parts.first().copied().unwrap_or("");
-                    let kind = parts.get(1).copied().unwrap_or("");
-                    let scope = parts.get(2).copied().unwrap_or("");
-                    let portal_id = parts.get(3).copied().unwrap_or("");
-                    let sender = parts.get(4).copied().unwrap_or("");
-                    let date_from = parts.get(5).copied().unwrap_or("");
-                    let date_to = parts.get(6).copied().unwrap_or("");
                     let query = vault.parse_smart_query(
-                        raw_text,
-                        kind,
-                        scope,
-                        portal_id,
-                        sender,
-                        date_from,
-                        date_to,
+                        &req.text,
+                        &req.kind,
+                        &req.scope,
+                        &req.portal_id,
+                        &req.sender,
+                        &req.date_from,
+                        &req.date_to,
                         vault::today_civil(),
                     );
                     let results = vault.search(&query, 60);
-                    let resp_js = vault.search_response_to_js(&query, &results);
-                    let _ = webview.evaluate_script(&format!(
-                        "window.__wadSearchResult && window.__wadSearchResult({resp_js});"
-                    ));
+                    let dto = vault.search_response_dto(&query, &results);
+                    call_js_json(&webview, "__wadSearchResult", &dto);
+                }
+                AppEvent::CheckForUpdates => {
+                    if !update_check_in_flight {
+                        update_check_in_flight = true;
+                        show_toast(&webview, "Memeriksa versi terbaru di GitHub Releases...");
+                        let up = update_proxy.clone();
+                        std::thread::spawn(move || {
+                            let res = updater::check_for_updates();
+                            let _ = up.send_event(AppEvent::UpdateCheckFinished(res));
+                        });
+                    }
+                }
+                AppEvent::UpdateCheckFinished(result) => {
+                    update_check_in_flight = false;
+                    match result {
+                        UpdateCheckResult::UpToDate { current } => {
+                            show_toast(
+                                &webview,
+                                &format!("Sudah versi terbaru (v{current})"),
+                            );
+                        }
+                        UpdateCheckResult::Available {
+                            current,
+                            latest,
+                            url,
+                        } => {
+                            show_toast(
+                                &webview,
+                                &format!("Versi baru {latest} tersedia (saat ini v{current}) — membuka GitHub..."),
+                            );
+                            platform::open_external_url(&url);
+                        }
+                        UpdateCheckResult::Failed(reason) => {
+                            show_toast(&webview, &format!("Gagal cek update: {reason}"));
+                        }
+                    }
                 }
                 AppEvent::TogglePrivacy => {
                     settings.privacy = !settings.privacy;
-                    privacy_item.set_checked(settings.privacy);
+                    tray.privacy_item.set_checked(settings.privacy);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
                     update_window_title(&window, &base_title, unread, &settings, locked);
                     settings.save(&settings_path);
@@ -1650,7 +1024,7 @@ fn main() -> wry::Result<()> {
                 AppEvent::ToggleCaptureShield => {
                     settings.capture_shield = !settings.capture_shield;
                     platform::set_capture_shield(hwnd, settings.capture_shield);
-                    capture_item.set_checked(settings.capture_shield);
+                    tray.capture_item.set_checked(settings.capture_shield);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
                     settings.save(&settings_path);
                     show_toast(
@@ -1665,7 +1039,7 @@ fn main() -> wry::Result<()> {
                 }
                 AppEvent::ToggleFocus => {
                     settings.focus = !settings.focus;
-                    focus_item.set_checked(settings.focus);
+                    tray.focus_item.set_checked(settings.focus);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
                     apply_runtime_profile(
                         &webview,
@@ -1699,7 +1073,7 @@ fn main() -> wry::Result<()> {
                 }
                 AppEvent::ToggleAppLock => {
                     settings.app_lock = !settings.app_lock;
-                    lock_toggle_item.set_checked(settings.app_lock);
+                    tray.lock_toggle_item.set_checked(settings.app_lock);
                     settings.save(&settings_path);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
                     show_toast(
@@ -1766,7 +1140,7 @@ fn main() -> wry::Result<()> {
                         HelloOutcome::Unavailable(reason) => {
                             locked = false;
                             settings.app_lock = false;
-                            lock_toggle_item.set_checked(false);
+                            tray.lock_toggle_item.set_checked(false);
                             settings.save(&settings_path);
                             sync_page_state(
                                 &webview,
@@ -1809,7 +1183,7 @@ fn main() -> wry::Result<()> {
                 AppEvent::ToggleAlwaysOnTop => {
                     settings.always_on_top = !settings.always_on_top;
                     window.set_always_on_top(settings.always_on_top);
-                    aot_item.set_checked(settings.always_on_top);
+                    tray.aot_item.set_checked(settings.always_on_top);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
                     settings.save(&settings_path);
                     show_toast(
@@ -1830,8 +1204,8 @@ fn main() -> wry::Result<()> {
                         mini_mode = true;
                         settings.always_on_top = true;
                         window.set_always_on_top(true);
-                        aot_item.set_checked(true);
-                        mini_item.set_checked(true);
+                        tray.aot_item.set_checked(true);
+                        tray.mini_item.set_checked(true);
                         show_window(&window, &webview, &settings, locked, in_call);
                         apply_mini_geometry(&window);
                         show_toast(&webview, "Mini Floating Mode AKTIF");
@@ -1839,8 +1213,8 @@ fn main() -> wry::Result<()> {
                         mini_mode = false;
                         settings.always_on_top = pre_mini_aot;
                         window.set_always_on_top(pre_mini_aot);
-                        aot_item.set_checked(pre_mini_aot);
-                        mini_item.set_checked(false);
+                        tray.aot_item.set_checked(pre_mini_aot);
+                        tray.mini_item.set_checked(false);
                         if let Some(geom) = pre_mini_geometry {
                             restore_geometry(&window, geom);
                         }
@@ -1856,9 +1230,9 @@ fn main() -> wry::Result<()> {
                     if settings.app_lock {
                         locked = true;
                     }
-                    privacy_item.set_checked(true);
-                    focus_item.set_checked(true);
-                    capture_item.set_checked(true);
+                    tray.privacy_item.set_checked(true);
+                    tray.focus_item.set_checked(true);
+                    tray.capture_item.set_checked(true);
                     platform::set_capture_shield(hwnd, true);
                     sync_page_state(&webview, &settings, &snippet_store, &vault, mini_mode, locked);
                     update_window_title(&window, &base_title, unread, &settings, locked);
@@ -1871,7 +1245,7 @@ fn main() -> wry::Result<()> {
                     if platform::set_autostart(wanted) {
                         autostart = wanted;
                     }
-                    autostart_item.set_checked(autostart);
+                    tray.autostart_item.set_checked(autostart);
                 }
                 AppEvent::ZoomDelta(delta) => {
                     let next = (i32::from(settings.zoom_percent) + i32::from(delta)).max(0) as u16;
@@ -1928,8 +1302,6 @@ fn main() -> wry::Result<()> {
                 }
                 AppEvent::TitleChanged(title) => {
                     let count = unread::parse_unread_count(&title);
-                    // Only flash the taskbar if the user explicitly opts in; default OFF prevents
-                    // Windows auto-hidden taskbars from staying stuck open on incoming chats.
                     if count > unread
                         && settings.taskbar_flash
                         && !window_focused
@@ -1956,66 +1328,7 @@ fn main() -> wry::Result<()> {
         }
 
         if refresh_tray {
-            let want_badge = unread > 0 && !locked;
-            if want_badge != badge_shown {
-                let rgba = if want_badge { &icon_badge } else { &icon_plain };
-                let _ = tray.set_icon(make_tray_icon(rgba));
-                badge_shown = want_badge;
-            }
-            let _ = tray.set_tooltip(Some(tray_tooltip(
-                &base_title,
-                unread,
-                &settings,
-                locked,
-                in_call,
-            )));
+            tray.refresh(&base_title, unread, &settings, locked, in_call);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_allowlisted_ipc_commands_only() {
-        assert_eq!(
-            parse_ipc_command("toggle_privacy"),
-            Some(AppEvent::TogglePrivacy)
-        );
-        assert_eq!(parse_ipc_command("lock_now"), Some(AppEvent::LockNow));
-        assert_eq!(
-            parse_ipc_command("call_state:1"),
-            Some(AppEvent::CallStateChanged(true))
-        );
-        assert_eq!(
-            parse_ipc_command("native_notify:Rina\tHalo tim"),
-            Some(AppEvent::NativeNotify("Rina".into(), "Halo tim".into()))
-        );
-        assert_eq!(
-            parse_ipc_command("portal_create:Kerja\tProyek,Tim"),
-            Some(AppEvent::CreatePortal("Kerja".into(), "Proyek,Tim".into()))
-        );
-        assert_eq!(
-            parse_ipc_command("portal_toggle_mute:kerja"),
-            Some(AppEvent::TogglePortalMute("kerja".into()))
-        );
-        assert_eq!(
-            parse_ipc_command("pick_download_dir"),
-            Some(AppEvent::PickDownloadDir)
-        );
-        assert_eq!(
-            parse_ipc_command("toggle_taskbar_flash"),
-            Some(AppEvent::ToggleTaskbarFlash)
-        );
-        assert_eq!(
-            parse_ipc_command("zip_batch_start:4\tTim Proyek"),
-            Some(AppEvent::ZipBatchStart(4, "Tim Proyek".into()))
-        );
-        assert_eq!(
-            parse_ipc_command("open_next_download"),
-            Some(AppEvent::OpenNextDownload)
-        );
-        assert_eq!(parse_ipc_command("exec:cmd.exe"), None);
-    }
 }
