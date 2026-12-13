@@ -79,6 +79,17 @@ test('buildIpcEnvelope produces valid Typed JSON v1 payloads', () => {
   assert.equal(parsed.op, 'portal_create');
   assert.equal(parsed.name, 'Kerja | 2026');
   assert.deepEqual(parsed.chats, ['Grup A\tB']);
+
+  const saveChat = JSON.parse(
+    pure.buildIpcEnvelope('save_as_chat', {
+      title: 'Tim Proyek',
+      messages: [{ sender: 'Rina', text: 'Halo' }],
+    })
+  );
+  assert.equal(saveChat.op, 'save_as_chat');
+  assert.equal(saveChat.messages.length, 1);
+  assert.ok(selectors.WA_SELECTORS.inlineVideo.includes('video'));
+  assert.ok(selectors.WA_SELECTORS.inlineAudio.includes('audio'));
 });
 
 test('getDomHealth accurately diagnoses present and missing WhatsApp DOM mount points', () => {

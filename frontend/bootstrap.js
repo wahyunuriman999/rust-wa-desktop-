@@ -248,6 +248,7 @@
       mountNativeSidebarHooks();
       syncPaneSideDecorations();
       detectAccountAndActiveChat();
+      mountChatHeaderSaveBtn();
       decorateMainFileBubbles();
     }, 900);
     setInterval(passiveDomVaultScan, 2500);
@@ -266,6 +267,12 @@
       if (ev.key === 'Escape' && selectedMsgMap.size > 0) {
         ev.preventDefault();
         clearMessageSelection();
+        return;
+      }
+      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 's') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        triggerUniversalSaveAs();
         return;
       }
       if (ev.ctrlKey && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'c' && selectedMsgMap.size > 0) {
@@ -366,6 +373,7 @@
       renderCategorizeBar();
       renderCategorizeListOverlay();
       refreshSmartFilterHighlights();
+      mountChatHeaderSaveBtn();
       decorateMainFileBubbles();
       if (dlVaultPopoverEl && dlVaultPopoverEl.classList.contains('open')) {
         renderDlVaultPopover();

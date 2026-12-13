@@ -270,6 +270,19 @@
     rightBtns.style.display = 'flex';
     rightBtns.style.gap = '5px';
 
+    const items = resp.items || [];
+    lastSmartItems = items;
+
+    const saveResBtn = document.createElement('button');
+    saveResBtn.type = 'button';
+    saveResBtn.className = 'wad-mini-btn';
+    saveResBtn.title = 'Simpan seluruh hasil Cari Pintar sebagai Excel CSV / HTML / TXT / Markdown / JSON (Ctrl+S)';
+    saveResBtn.textContent = '💾 Save As';
+    saveResBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      saveAsSmartSearchResults();
+    });
+
     const syncBtn = document.createElement('button');
     syncBtn.type = 'button';
     syncBtn.className = 'wad-mini-btn';
@@ -287,11 +300,11 @@
       ev.stopPropagation();
       toggleDlPopover();
     });
+    if (items.length > 0) rightBtns.appendChild(saveResBtn);
     rightBtns.append(syncBtn, dlLink);
     smartFooterEl.append(leftInfo, rightBtns);
 
     smartListEl.textContent = '';
-    const items = resp.items || [];
     if (items.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'wad-empty-msg';
@@ -370,6 +383,15 @@
           ev.stopPropagation();
           sendOp('open_file', { path: it.localPath });
         });
+        const saveAsBtn = document.createElement('button');
+        saveAsBtn.type = 'button';
+        saveAsBtn.className = 'wad-mini-btn';
+        saveAsBtn.title = 'Simpan salinan file ini ke folder lain (Save As)';
+        saveAsBtn.textContent = '💾 Save As';
+        saveAsBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          sendOp('save_as_file', { path: it.localPath });
+        });
         const revBtn = document.createElement('button');
         revBtn.type = 'button';
         revBtn.className = 'wad-mini-btn';
@@ -378,11 +400,33 @@
           ev.stopPropagation();
           sendOp('reveal_file', { path: it.localPath });
         });
-        foot.append(openBtn, revBtn);
+        foot.append(openBtn, saveAsBtn, revBtn);
       }
 
       row.append(top, body, foot);
       smartListEl.appendChild(row);
+    });
+  };
+
+  const saveAsSmartSearchResults = () => {
+    if (!lastSmartItems || lastSmartItems.length === 0) {
+      showToast('Belum ada hasil Cari Pintar untuk disimpan');
+      return;
+    }
+    const messages = lastSmartItems.map((it) => ({
+      chat: cleanField(it.chat || ''),
+      sender: cleanField(it.sender || it.chat || ''),
+      date_ymd: cleanField(it.date || ''),
+      time_hm: cleanField(it.time || ''),
+      text: stripBidi(it.text || '').trim(),
+      file_name: cleanField(it.fileName || ''),
+      is_out: false,
+    }));
+    const queryLabel = cleanField(smartState.text || 'Hasil_Cari_Pintar');
+    sendOp('save_as_chat', {
+      title: `Cari_Pintar_${queryLabel}`,
+      subtitle: `Ekspor Hasil Cari Pintar (${messages.length} item)`,
+      messages,
     });
   };
 

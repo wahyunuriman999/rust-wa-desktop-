@@ -45,6 +45,9 @@ Official WhatsApp desktop clients either carry heavy browser runtimes or lack de
 ## Key Features
 
 ### Power-User Message & File Productivity
+* **Universal Save As (`Ctrl+S` — Chats, Messages, Photos, Videos, Voice Notes, Documents, ZIP & Search Results)**:
+  * Save the active chat (`💾 Save As` in the chat header or `Ctrl+S`), selected messages, or Smart Search results through Windows 11's native `IFileSaveDialog` in **HTML** (WhatsApp-style printable web archive), **TXT**, **Markdown**, **Excel CSV** (UTF-8 BOM), or **JSON**.
+  * One-click **`💾 Save As`** on every document, photo, video, Voice Note, lightbox preview, and batch ZIP (`💾 ZIP Save As`).
 * **`Ctrl+Click` & `Shift+Click` Multi-Select Messages**: Select multiple messages (or a continuous range with `Shift+Click`) to open a compact floating action bar directly above the composer:
   * **Clean Copy (`Ctrl+Shift+C`)**: Copies multiple selected messages in clean chronological order—grouping consecutive bubbles from the same sender, preserving timestamps, and stripping UI clutter—with a 1-click toggle between **Clean (`Rapi`)** and **Plain Text (`Polos`)** modes.
   * **Batch Download & Auto-ZIP (`📦 Unduh & ZIP`)**: Select multiple files or photos across messages and download them all straight into a single `.zip` archive in your Downloads folder.
@@ -82,7 +85,8 @@ Official WhatsApp desktop clients either carry heavy browser runtimes or lack de
 
 | Shortcut | Scope | Action |
 | :--- | :--- | :--- |
-| `Ctrl+Click` / `Shift+Click` | On messages | Multi-select messages (Clean Copy, Batch ZIP, Bookmark, `.TXT` export) |
+| `Ctrl+S` | In-app | Universal Save As (active chat, selected messages, open media lightbox, or Smart Search results) |
+| `Ctrl+Click` / `Shift+Click` | On messages | Multi-select messages (Clean Copy, Save As, Batch ZIP, Bookmark) |
 | `Ctrl+Shift+C` | In-app | Clean-copy all currently selected messages |
 | `Ctrl+Shift+V` | In composer | Paste clean unformatted plain text |
 | `Alt+[` / `Alt+]` | In-app | Slow down / speed up Voice Note playback (`0.75x`–`2.5x`) |

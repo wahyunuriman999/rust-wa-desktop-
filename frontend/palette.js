@@ -34,6 +34,15 @@
 
     const actions = [
       {
+        title: '💾 Save As Chat / Pesan / Media (HTML, TXT, Markdown, Excel CSV, JSON)',
+        sub: 'Simpan percakapan chat aktif, pesan terpilih, atau media yang terbuka via dialog Windows Save As',
+        kbd: 'Ctrl+S',
+        run: () => {
+          closePalette();
+          triggerUniversalSaveAs();
+        },
+      },
+      {
         title: 'Cari Pintar (File, Tanggal, Grup/Personal, Categorize)',
         sub: `Brankas ${state.vaultAccount} · ${state.vaultMessages} pesan & ${state.vaultFiles} file terindeks lokal`,
         kbd: 'Ctrl+Shift+F',

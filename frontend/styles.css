@@ -1013,3 +1013,27 @@ html.wad-privacy #main header:hover img {
   border-color: var(--wad-accent);
   color: var(--wad-accent);
 }
+#wad-chat-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  margin-right: 6px;
+  border-radius: 999px;
+  border: 1px solid var(--wad-border);
+  background: var(--wad-pill-bg);
+  color: var(--wad-pill-text);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+#wad-chat-save-btn:hover {
+  background: var(--wad-pill-active-bg);
+  color: var(--wad-pill-active-text);
+  border-color: var(--wad-accent);
+}

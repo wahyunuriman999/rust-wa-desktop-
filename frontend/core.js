@@ -39,6 +39,7 @@
   let lastSelectedMsgEl = null;
   let zipFinalizeTimer = null;
   let vnSpeed = 1.0;
+  let lastSmartItems = [];
   const selectedMsgMap = new Map(); // key -> Element
   const ingestedKeys = new Set();
 

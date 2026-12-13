@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::exporter::ExportMessage;
 use crate::lock::HelloOutcome;
 use crate::updater::UpdateCheckResult;
 use crate::vault::KnownChat;
@@ -105,7 +106,15 @@ pub enum AppEvent {
     ToggleDownloadOrganize,
     ToggleDownloadAutoOpen,
     OpenNextDownload,
-    ZipBatchStart(usize, String),
+    SaveAsNextDownload,
+    SaveAsLocalFile(String),
+    SaveAsChat {
+        title: String,
+        subtitle: String,
+        messages: Vec<ExportMessage>,
+    },
+    SaveAsFinished(Option<PathBuf>, String),
+    ZipBatchStart(usize, String, bool),
     ZipBatchFinalize,
     ZipBatchFinished(Option<PathBuf>, usize),
     ExportSelectedText(String, String),
@@ -164,6 +173,7 @@ enum IpcMessage {
     ToggleDownloadOrganize,
     ToggleDownloadAutoOpen,
     OpenNextDownload,
+    SaveAsNextDownload,
     ZipBatchFinalize,
     CheckUpdates,
     PanicBoss,
@@ -228,6 +238,17 @@ enum IpcMessage {
         expected: usize,
         #[serde(default)]
         label: String,
+        #[serde(default)]
+        save_as: bool,
+    },
+    SaveAsFile {
+        path: String,
+    },
+    SaveAsChat {
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        messages: Vec<ExportMessage>,
     },
     ExportText {
         chat: String,
@@ -281,6 +302,7 @@ pub fn parse_ipc_command(body: &str) -> Option<AppEvent> {
             IpcMessage::ToggleDownloadOrganize => AppEvent::ToggleDownloadOrganize,
             IpcMessage::ToggleDownloadAutoOpen => AppEvent::ToggleDownloadAutoOpen,
             IpcMessage::OpenNextDownload => AppEvent::OpenNextDownload,
+            IpcMessage::SaveAsNextDownload => AppEvent::SaveAsNextDownload,
             IpcMessage::ZipBatchFinalize => AppEvent::ZipBatchFinalize,
             IpcMessage::CheckUpdates => AppEvent::CheckForUpdates,
             IpcMessage::PanicBoss => AppEvent::PanicBossKey,
@@ -326,9 +348,21 @@ pub fn parse_ipc_command(body: &str) -> Option<AppEvent> {
                 AppEvent::VaultChatsItems(chats.into_iter().map(KnownChat::from).collect())
             }
             IpcMessage::VaultSearch(req) => AppEvent::VaultSearchReq(req),
-            IpcMessage::ZipBatchStart { expected, label } => {
-                AppEvent::ZipBatchStart(expected.clamp(1, 100), label)
-            }
+            IpcMessage::ZipBatchStart {
+                expected,
+                label,
+                save_as,
+            } => AppEvent::ZipBatchStart(expected.clamp(1, 100), label, save_as),
+            IpcMessage::SaveAsFile { path } => AppEvent::SaveAsLocalFile(path),
+            IpcMessage::SaveAsChat {
+                title,
+                subtitle,
+                messages,
+            } => AppEvent::SaveAsChat {
+                title,
+                subtitle,
+                messages,
+            },
             IpcMessage::ExportText { chat, text } => AppEvent::ExportSelectedText(chat, text),
             IpcMessage::SaveBookmark {
                 chat,
@@ -457,7 +491,7 @@ fn parse_legacy_ipc(body: &str) -> Option<AppEvent> {
     if let Some(rest) = body.strip_prefix("zip_batch_start:") {
         let (cnt_str, label) = rest.split_once('\t').unwrap_or((rest, "WhatsApp_Files"));
         let expected = cnt_str.trim().parse::<usize>().ok()?.clamp(1, 100);
-        return Some(AppEvent::ZipBatchStart(expected, label.to_string()));
+        return Some(AppEvent::ZipBatchStart(expected, label.to_string(), false));
     }
     if let Some(rest) = body.strip_prefix("export_text:") {
         let (chat, raw_text) = rest.split_once('\t')?;
@@ -687,8 +721,20 @@ mod tests {
         );
         assert_eq!(
             parse_ipc_command("zip_batch_start:4\tTim Proyek"),
-            Some(AppEvent::ZipBatchStart(4, "Tim Proyek".into()))
+            Some(AppEvent::ZipBatchStart(4, "Tim Proyek".into(), false))
         );
+        assert_eq!(
+            parse_ipc_command(r#"{"op":"save_as_next_download"}"#),
+            Some(AppEvent::SaveAsNextDownload)
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"op":"save_as_file","path":"C:\\tmp\\doc.pdf"}"#),
+            Some(AppEvent::SaveAsLocalFile("C:\\tmp\\doc.pdf".into()))
+        );
+        assert!(matches!(
+            parse_ipc_command(r#"{"op":"save_as_chat","title":"Tim","subtitle":"Chat","messages":[{"sender":"A","text":"Halo"}]}"#),
+            Some(AppEvent::SaveAsChat { .. })
+        ));
         assert_eq!(parse_ipc_command("exec:cmd.exe"), None);
     }
 }

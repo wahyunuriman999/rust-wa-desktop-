@@ -25,6 +25,9 @@
 ## Fitur Utama
 
 ### Produktivitas Pesan & File Harian (Fitur Plus)
+* **Universal Save As (`Ctrl+S` — Chat, Pesan Terpilih, Foto, Video, Voice Note, Dokumen, ZIP & Hasil Cari Pintar)**:
+  * Simpan percakapan chat aktif (klik **`💾 Save As`** di header chat atau tekan `Ctrl+S`), pesan yang dipilih dengan `Ctrl+Klik`, atau hasil Cari Pintar lewat dialog **Save As Windows 11** dalam 5 pilihan format: **HTML** (arsip web mirip tampilan WhatsApp, siap cetak ke PDF), **TXT**, **Markdown**, **Excel CSV** (UTF-8 BOM), dan **JSON**.
+  * Tombol **`💾 Save As`** 1-klik langsung di bubble dokumen, foto, video, Voice Note, preview layar penuh (`Ctrl+S`), serta **`💾 ZIP Save As`** saat mengemas banyak file.
 * **`Ctrl+Klik` & `Shift+Klik` Pilih Banyak Pesan**: Pilih beberapa pesan sekaligus (atau rentang pesan dengan `Shift+Klik`) untuk memunculkan bar aksi ringkas di atas kotak ketik:
   * **Salin Rapi (`Ctrl+Shift+C`)**: Menyalin banyak pesan sekaligus dengan susunan kronologis rapi (mengelompokkan bubble beruntun dari pengirim sama, menyertakan waktu, bebas teks sampah UI), dengan toggle **Mode Rapi** vs **Mode Polos**.
   * **Unduh Banyak File & Otomatis Jadi ZIP (`📦 Unduh & ZIP`)**: Pilih beberapa dokumen atau foto sekaligus lalu unduh dan kemas otomatis menjadi 1 arsip `.zip` di folder unduhan.
@@ -57,7 +60,8 @@
 
 | Shortcut | Cakupan | Fungsi |
 | :--- | :--- | :--- |
-| `Ctrl+Klik` / `Shift+Klik` | Pada pesan | Pilih banyak pesan (Salin Rapi, Unduh & ZIP, ⭐ Tandai, `.TXT`) |
+| `Ctrl+S` | Dalam WA | Universal Save As (chat aktif, pesan terpilih, foto/video lightbox, atau hasil Cari Pintar) |
+| `Ctrl+Klik` / `Shift+Klik` | Pada pesan | Pilih banyak pesan (Salin Rapi, Save As, Unduh & ZIP, ⭐ Tandai) |
 | `Ctrl+Shift+C` | Dalam WA | Salin rapi semua pesan yang sedang dipilih |
 | `Ctrl+Shift+V` | Di kotak ketik | Tempel teks polos bersih tanpa format |
 | `Alt+[` / `Alt+]` | Dalam WA | Perlambat / percepat Voice Note (`0.75x`–`2.5x`) |

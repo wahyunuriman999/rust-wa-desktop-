@@ -1,6 +1,6 @@
 [package]
 name = "wa-desktop-rust"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Lightweight, open-source WhatsApp Desktop client for Windows built in Rust with native WebView2, Categorize, Smart Search, and per-account Local Vault"
 license = "MIT"

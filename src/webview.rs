@@ -71,18 +71,22 @@ pub fn build_webview(
         .with_devtools(cfg!(debug_assertions))
         .with_permission_handler(permission_policy)
         .with_download_started_handler(move |_url, dest_path| {
-            let snapshot = dl_ctx.lock().map(|c| c.clone()).ok();
-            let Some(ctx) = snapshot else {
-                return true;
+            let (ask_now, default_target) = {
+                let Ok(mut ctx) = dl_ctx.lock() else {
+                    return true;
+                };
+                let target = downloads::resolve_download_target(
+                    &ctx.root_dir,
+                    ctx.active_portal.as_deref(),
+                    ctx.active_chat.as_deref(),
+                    ctx.organize_by_portal,
+                    dest_path,
+                );
+                let one_shot = ctx.consume_save_as_next();
+                let ask = one_shot || (ctx.ask_each_time && !ctx.batch_silent);
+                (ask, target)
             };
-            let default_target = downloads::resolve_download_target(
-                &ctx.root_dir,
-                ctx.active_portal.as_deref(),
-                ctx.active_chat.as_deref(),
-                ctx.organize_by_portal,
-                dest_path,
-            );
-            if ctx.ask_each_time && !ctx.batch_silent {
+            if ask_now {
                 if let Some(chosen) = downloads::pick_save_file_dialog(&default_target) {
                     if let Some(parent) = chosen.parent() {
                         let _ = std::fs::create_dir_all(parent);

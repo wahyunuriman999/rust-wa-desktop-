@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod downloads;
+mod exporter;
 mod icon;
 mod ipc;
 mod lock;
@@ -293,6 +294,7 @@ fn main() -> wry::Result<()> {
 
     let pick_proxy = proxy.clone();
     let zip_proxy = proxy.clone();
+    let save_as_proxy = proxy.clone();
     let hello_proxy = proxy.clone();
     let update_proxy = proxy;
 
@@ -303,6 +305,7 @@ fn main() -> wry::Result<()> {
     let mut pre_mini_aot = settings.always_on_top;
     let mut hello_in_flight = false;
     let mut folder_pick_in_flight = false;
+    let mut save_as_in_flight = false;
     let mut update_check_in_flight = false;
     let mut active_chat = String::new();
     let mut active_chat_is_group = false;
@@ -310,6 +313,7 @@ fn main() -> wry::Result<()> {
     let mut zip_batch_active = false;
     let mut zip_batch_expected: usize = 0;
     let mut zip_batch_label = String::new();
+    let mut zip_batch_save_as = false;
     let mut zip_batch_files: Vec<PathBuf> = Vec::new();
     let mut last_toast_at = Instant::now() - Duration::from_secs(10);
     let mut last_vault_flush = Instant::now() - Duration::from_secs(10);
@@ -460,13 +464,19 @@ fn main() -> wry::Result<()> {
                                     let files = std::mem::take(&mut zip_batch_files);
                                     let count = files.len();
                                     let label = zip_batch_label.clone();
+                                    let want_save_as = std::mem::take(&mut zip_batch_save_as);
                                     let dest_dir = downloads::effective_download_root(&settings);
                                     let zp = zip_proxy.clone();
                                     show_toast(&webview, &format!("Mengemas {count} file ke ZIP..."));
                                     std::thread::spawn(move || {
-                                        let created = downloads::create_zip_archive(
-                                            &dest_dir, &label, &files,
-                                        );
+                                        let created = if want_save_as {
+                                            downloads::pick_save_as_zip_dialog(&dest_dir, &label)
+                                                .and_then(|target| {
+                                                    downloads::create_zip_archive_at(&target, &files)
+                                                })
+                                        } else {
+                                            downloads::create_zip_archive(&dest_dir, &label, &files)
+                                        };
                                         let _ = zp.send_event(AppEvent::ZipBatchFinished(
                                             created, count,
                                         ));
@@ -614,9 +624,129 @@ fn main() -> wry::Result<()> {
                     open_next_armed = Some(Instant::now());
                     show_toast(&webview, "Mengunduh lalu membuka file langsung...");
                 }
-                AppEvent::ZipBatchStart(expected, label) => {
+                AppEvent::SaveAsNextDownload => {
+                    if let Ok(mut ctx) = dl_ctx.lock() {
+                        ctx.save_as_next_armed = Some(Instant::now());
+                    }
+                    show_toast(&webview, "Membuka dialog Save As untuk unduhan ini...");
+                }
+                AppEvent::SaveAsLocalFile(path_str) => {
+                    let src = PathBuf::from(&path_str);
+                    if !src.exists() {
+                        show_toast(&webview, "File asal sudah dipindahkan atau dihapus dari disk");
+                    } else if !save_as_in_flight {
+                        save_as_in_flight = true;
+                        let init_dir = downloads::effective_download_root(&settings);
+                        let file_name = src
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "file".into());
+                        let default_target = init_dir.join(&file_name);
+                        let sp = save_as_proxy.clone();
+                        std::thread::spawn(move || {
+                            let saved = downloads::pick_save_file_dialog(&default_target).and_then(
+                                |dest| downloads::copy_file_save_as(&src, &dest).ok().map(|_| dest),
+                            );
+                            let _ = sp.send_event(AppEvent::SaveAsFinished(
+                                saved,
+                                "File berhasil disimpan sebagai".into(),
+                            ));
+                        });
+                    }
+                }
+                AppEvent::SaveAsChat {
+                    title,
+                    subtitle,
+                    messages,
+                } => {
+                    if messages.is_empty() {
+                        show_toast(&webview, "Belum ada pesan yang bisa disimpan di layar ini");
+                    } else if !save_as_in_flight {
+                        save_as_in_flight = true;
+                        let init_dir = downloads::effective_download_root(&settings);
+                        let clean_title = if title.trim().is_empty() {
+                            if active_chat.trim().is_empty() {
+                                "Chat_WhatsApp".to_string()
+                            } else {
+                                active_chat.clone()
+                            }
+                        } else {
+                            title.trim().to_string()
+                        };
+                        let safe_base = downloads::sanitize_folder_name(&clean_title);
+                        let base_name = if safe_base.is_empty() {
+                            "Chat_WhatsApp".to_string()
+                        } else {
+                            safe_base
+                        };
+                        let default_file = format!("{base_name}_{}.html", vault::today_ymd());
+                        let sub = if subtitle.trim().is_empty() {
+                            "Arsip Percakapan WhatsApp".to_string()
+                        } else {
+                            subtitle
+                        };
+                        let sp = save_as_proxy.clone();
+                        std::thread::spawn(move || {
+                            let saved = downloads::pick_save_as_dialog(
+                                "Simpan Chat Sebagai (HTML / TXT / Markdown / Excel CSV / JSON)",
+                                &init_dir,
+                                &default_file,
+                                exporter::CHAT_SAVE_FILTERS,
+                                "html",
+                            )
+                            .and_then(|(chosen, filter_idx)| {
+                                let fmt = exporter::ExportFormat::resolve(&chosen, filter_idx);
+                                let final_path = exporter::ensure_extension(&chosen, fmt);
+                                let bytes =
+                                    exporter::render_export(&clean_title, &sub, &messages, fmt);
+                                if let Some(parent) = final_path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                std::fs::write(&final_path, bytes).ok()?;
+                                Some(final_path)
+                            });
+                            let _ = sp.send_event(AppEvent::SaveAsFinished(
+                                saved,
+                                "Arsip berhasil disimpan".into(),
+                            ));
+                        });
+                    }
+                }
+                AppEvent::SaveAsFinished(path_opt, label) => {
+                    save_as_in_flight = false;
+                    if let Some(saved_path) = path_opt {
+                        vault.record_downloaded_file(&active_chat, active_chat_is_group, &saved_path);
+                        let name = saved_path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "file".into());
+                        let folder = saved_path
+                            .parent()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        show_download_toast(&webview, &format!("{label}: {name}"), &saved_path);
+                        if !locked {
+                            notify::dispatch_native_toast(
+                                label,
+                                format!("{name}\n{folder}"),
+                                toast_icon_path.clone(),
+                                settings.focus || in_call,
+                            );
+                        }
+                        sync_page_state(
+                            &webview,
+                            &settings,
+                            &snippet_store,
+                            &vault,
+                            mini_mode,
+                            locked,
+                        );
+                    }
+                }
+                AppEvent::ZipBatchStart(expected, label, save_as) => {
                     zip_batch_active = true;
                     zip_batch_expected = expected;
+                    zip_batch_save_as = save_as;
                     zip_batch_label = if label.trim().is_empty() {
                         active_chat.clone()
                     } else {
@@ -638,6 +768,7 @@ fn main() -> wry::Result<()> {
                             ctx.batch_silent = false;
                         }
                         if zip_batch_files.is_empty() {
+                            zip_batch_save_as = false;
                             show_toast(
                                 &webview,
                                 "Belum ada file yang selesai diunduh untuk dikemas ke ZIP",
@@ -646,12 +777,18 @@ fn main() -> wry::Result<()> {
                             let files = std::mem::take(&mut zip_batch_files);
                             let count = files.len();
                             let label = zip_batch_label.clone();
+                            let want_save_as = std::mem::take(&mut zip_batch_save_as);
                             let dest_dir = downloads::effective_download_root(&settings);
                             let zp = zip_proxy.clone();
                             show_toast(&webview, &format!("Mengemas {count} file ke ZIP..."));
                             std::thread::spawn(move || {
-                                let created =
-                                    downloads::create_zip_archive(&dest_dir, &label, &files);
+                                let created = if want_save_as {
+                                    downloads::pick_save_as_zip_dialog(&dest_dir, &label).and_then(
+                                        |target| downloads::create_zip_archive_at(&target, &files),
+                                    )
+                                } else {
+                                    downloads::create_zip_archive(&dest_dir, &label, &files)
+                                };
                                 let _ = zp.send_event(AppEvent::ZipBatchFinished(created, count));
                             });
                         }

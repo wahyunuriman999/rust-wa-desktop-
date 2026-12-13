@@ -26,6 +26,10 @@ const WA_SELECTORS = Object.freeze({
   prePlainText: '[data-pre-plain-text]',
   selectableText: '.selectable-text',
   inlineImages: 'img[src^="blob:"], img[src^="data:image"]',
+  inlineVideo: 'video[src^="blob:"], video source[src^="blob:"]',
+  inlineAudio: 'audio[src^="blob:"], audio source[src^="blob:"]',
+  mediaLightboxDownload: '[data-animate-modal-popup="true"] button[aria-label*="Unduh"], [data-animate-modal-popup="true"] button[aria-label*="Download"], [data-animate-modal-popup="true"] [data-icon="download"]',
+  mediaLightboxMedia: '[data-animate-modal-popup="true"] img[src^="blob:"], [data-animate-modal-popup="true"] video[src^="blob:"], [role="dialog"] img[src^="blob:"], [role="dialog"] video[src^="blob:"]',
   voiceAudio: 'audio, span[data-icon*="audio"], span[data-icon*="ptt"]',
   videoIcon: 'video, span[data-icon*="video"], span[data-icon*="media-play"]',
   docIcon: '[data-icon*="doc"], [data-icon*="description"]',
@@ -85,6 +89,16 @@ const WA_DOM = {
     );
     if (list.length > 0) return list;
     return Array.from(main.querySelectorAll(WA_SELECTORS.messageBubbleSelector));
+  },
+  lightboxDownload(doc = document) {
+    return doc.querySelector(WA_SELECTORS.mediaLightboxDownload);
+  },
+  lightboxMedia(doc = document) {
+    const main = this.main(doc);
+    const items = Array.from(doc.querySelectorAll(WA_SELECTORS.mediaLightboxMedia)).filter(
+      (el) => !main || !main.contains(el)
+    );
+    return items[0] || null;
   },
 };
 

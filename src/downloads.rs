@@ -4,6 +4,7 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -29,6 +30,7 @@ pub struct DownloadContext {
     pub ask_each_time: bool,
     pub organize_by_portal: bool,
     pub batch_silent: bool,
+    pub save_as_next_armed: Option<Instant>,
     pub active_chat: Option<String>,
     pub active_portal: Option<String>,
 }
@@ -40,9 +42,16 @@ impl DownloadContext {
             ask_each_time: settings.download_ask_each_time,
             organize_by_portal: settings.download_organize_by_portal,
             batch_silent: false,
+            save_as_next_armed: None,
             active_chat: None,
             active_portal: None,
         }
+    }
+
+    pub fn consume_save_as_next(&mut self) -> bool {
+        self.save_as_next_armed
+            .take()
+            .is_some_and(|t| t.elapsed() <= Duration::from_secs(25))
     }
 }
 
@@ -233,7 +242,65 @@ pub fn pick_folder_dialog(initial_dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Opens the modern Windows 10/11 COM `IFileSaveDialog` pre-filled with the auto-organized target.
+/// Opens the modern Windows 10/11 COM `IFileSaveDialog` with custom file-type filters,
+/// returning `(selected_path, 1_based_filter_index)`.
+pub fn pick_save_as_dialog(
+    title: &str,
+    initial_dir: &Path,
+    default_name: &str,
+    filters: &[(&str, &str)],
+    default_ext: &str,
+) -> Option<(PathBuf, u32)> {
+    let init_dir = initial_dir.to_path_buf();
+    let title_owned = title.to_string();
+    let file_name = default_name.to_string();
+    let ext_owned = default_ext.trim_start_matches('.').to_string();
+    let owned_filters: Vec<(Vec<u16>, Vec<u16>)> = if filters.is_empty() {
+        vec![(to_wide("Semua File (*.*)"), to_wide("*.*"))]
+    } else {
+        filters
+            .iter()
+            .map(|(n, s)| (to_wide(n), to_wide(s)))
+            .collect()
+    };
+    let _ = std::fs::create_dir_all(&init_dir);
+
+    run_on_sta_thread(move || unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        let _ = dialog.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        let title_h = HSTRING::from(&title_owned);
+        let _ = dialog.SetTitle(&title_h);
+        let init_h = HSTRING::from(init_dir.as_os_str());
+        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&init_h, None) {
+            let _ = dialog.SetFolder(&folder);
+        }
+        let name_h = HSTRING::from(&file_name);
+        let _ = dialog.SetFileName(&name_h);
+
+        let specs: Vec<COMDLG_FILTERSPEC> = owned_filters
+            .iter()
+            .map(|(n, s)| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(n.as_ptr()),
+                pszSpec: PCWSTR(s.as_ptr()),
+            })
+            .collect();
+        let _ = dialog.SetFileTypes(&specs);
+        let _ = dialog.SetFileTypeIndex(1);
+        if !ext_owned.is_empty() {
+            let ext_h = HSTRING::from(&ext_owned);
+            let _ = dialog.SetDefaultExtension(&ext_h);
+        }
+
+        dialog.Show(None).ok()?;
+        let filter_idx = dialog.GetFileTypeIndex().unwrap_or(1);
+        let result = dialog.GetResult().ok()?;
+        let path = shell_item_to_path(&result)?;
+        Some((path, filter_idx))
+    })
+}
+
+/// Opens a native Windows Save As dialog pre-filled with the auto-organized folder and file name.
 pub fn pick_save_file_dialog(default_target: &Path) -> Option<PathBuf> {
     let init_dir = default_target
         .parent()
@@ -242,35 +309,69 @@ pub fn pick_save_file_dialog(default_target: &Path) -> Option<PathBuf> {
     let file_name = default_target
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("download.bin")
-        .to_string();
-    let _ = std::fs::create_dir_all(&init_dir);
+        .unwrap_or("download.bin");
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
 
-    run_on_sta_thread(move || unsafe {
-        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
-        let opts = dialog.GetOptions().ok()?;
-        let _ = dialog.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-        let title = HSTRING::from("Simpan Unduhan WhatsApp");
-        let _ = dialog.SetTitle(&title);
-        let init_h = HSTRING::from(init_dir.as_os_str());
-        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&init_h, None) {
-            let _ = dialog.SetFolder(&folder);
+    let specific_label;
+    let specific_pattern;
+    let filters: Vec<(&str, &str)> = if !ext.is_empty() {
+        specific_label = format!("File {} (*.{ext})", ext.to_ascii_uppercase());
+        specific_pattern = format!("*.{ext}");
+        vec![
+            (specific_label.as_str(), specific_pattern.as_str()),
+            ("Semua File (*.*)", "*.*"),
+        ]
+    } else {
+        vec![("Semua File (*.*)", "*.*")]
+    };
+
+    pick_save_as_dialog(
+        "Simpan Sebagai — WhatsApp Desktop",
+        &init_dir,
+        file_name,
+        &filters,
+        ext,
+    )
+    .map(|(p, _)| p)
+}
+
+/// Opens a native Save As dialog for choosing a ZIP archive destination.
+pub fn pick_save_as_zip_dialog(initial_dir: &Path, label: &str) -> Option<PathBuf> {
+    let clean = sanitize_folder_name(label);
+    let base = if clean.is_empty() {
+        "WhatsApp_Files".to_string()
+    } else {
+        clean
+    };
+    let (chosen, _) = pick_save_as_dialog(
+        "Simpan Arsip ZIP Sebagai...",
+        initial_dir,
+        &format!("{base}.zip"),
+        &[("Arsip ZIP (*.zip)", "*.zip")],
+        "zip",
+    )?;
+    if chosen.extension().is_some() {
+        Some(chosen)
+    } else {
+        Some(chosen.with_extension("zip"))
+    }
+}
+
+/// Copies an existing file safely to a user-chosen Save As destination.
+pub fn copy_file_save_as(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src), std::fs::canonicalize(dest)) {
+        if a == b {
+            return Ok(());
         }
-        let name_h = HSTRING::from(&file_name);
-        let _ = dialog.SetFileName(&name_h);
-
-        let filter_name = to_wide("Semua File (*.*)");
-        let filter_spec = to_wide("*.*");
-        let specs = [COMDLG_FILTERSPEC {
-            pszName: PCWSTR(filter_name.as_ptr()),
-            pszSpec: PCWSTR(filter_spec.as_ptr()),
-        }];
-        let _ = dialog.SetFileTypes(&specs);
-
-        dialog.Show(None).ok()?;
-        let result = dialog.GetResult().ok()?;
-        shell_item_to_path(&result)
-    })
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(src, dest)?;
+    Ok(())
 }
 
 fn shell_execute_open(path: &Path) {
@@ -342,6 +443,16 @@ pub fn create_zip_archive(dest_dir: &Path, label: &str, files: &[PathBuf]) -> Op
     let zip_target = unique_download_path(dest_dir, Path::new(&format!("{base}.zip")));
     zip_writer::write_zip_to_path(&zip_target, &existing).ok()?;
     zip_target.exists().then_some(zip_target)
+}
+
+/// Packs multiple downloaded files directly into a user-chosen ZIP path (Save As ZIP).
+pub fn create_zip_archive_at(zip_target: &Path, files: &[PathBuf]) -> Option<PathBuf> {
+    let existing: Vec<&PathBuf> = files.iter().filter(|p| p.exists()).collect();
+    if existing.is_empty() {
+        return None;
+    }
+    zip_writer::write_zip_to_path(zip_target, &existing).ok()?;
+    zip_target.exists().then_some(zip_target.to_path_buf())
 }
 
 /// Saves formatted selected messages as a clean UTF-8 `.txt` file without overwriting existing exports.

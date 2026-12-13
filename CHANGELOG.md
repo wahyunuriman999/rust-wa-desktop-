@@ -2,6 +2,15 @@
 
 All notable changes to `wa-desktop-rust` are documented in this file.
 
+## [1.1.0] - 2026-12-13
+
+### Added
+* **Universal Save As (`Ctrl+S` & 1-Click Buttons Anywhere)**:
+  * **Save As Chat & Selected Messages**: Export the active chat (via the native `💾 Save As` button in the chat header or `Ctrl+S`) or any `Ctrl+Click` / `Shift+Click` selection through Windows 11's native COM `IFileSaveDialog` with 5 built-in output formats (`src/exporter.rs`): **HTML** (WhatsApp-style self-contained archive, light/dark + print-ready), **TXT**, **Markdown**, **Excel CSV** (UTF-8 BOM + RFC 4180 quoting), and **JSON**.
+  * **1-Click Save As for Any Attachment & Media**: Added inline `💾 Save As` buttons on documents (both already-downloaded copy and one-shot Save As download), photos, videos, Voice Notes (`.ogg`/`.mp3`), and full-screen media lightbox (`Ctrl+S`).
+  * **Save As Batch ZIP (`💾 ZIP Save As`)**: Pick destination folder and `.zip` filename when bundling multiple selected files/photos.
+  * **Save As Smart Search Results & Files**: Export filtered Smart Search results straight to Excel CSV / HTML / TXT / Markdown / JSON, or Save As a copy of any indexed local file in 1 click.
+
 ## [1.0.0] - 2026-12-12
 
 ### Architecture Overhaul (Public 1.0 Release)

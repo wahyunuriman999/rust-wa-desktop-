@@ -58,17 +58,39 @@
     return byIcon || null;
   };
 
-  const triggerBlobImageDownload = async (imgEl, index) => {
+  const extractBubbleInlineMedia = (row) => {
+    const vid = row.querySelector(WA_SELECTORS.inlineVideo);
+    if (vid) {
+      const src = vid.getAttribute('src') || (vid.closest('video') && vid.closest('video').currentSrc) || '';
+      if (src) return { kind: 'video', src };
+    }
+    const aud = row.querySelector(WA_SELECTORS.inlineAudio);
+    if (aud) {
+      const src = aud.getAttribute('src') || (aud.closest('audio') && aud.closest('audio').currentSrc) || '';
+      if (src) return { kind: 'audio', src };
+    }
+    return null;
+  };
+
+  const triggerBlobMediaDownload = async (src, fallbackPrefix, defaultExt) => {
     try {
-      const src = imgEl.getAttribute('src');
       if (!src) return false;
       const res = await fetch(src);
       const blob = await res.blob();
-      const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+      const mime = (blob.type || '').toLowerCase();
+      let ext = defaultExt || 'bin';
+      if (mime.includes('png')) ext = 'png';
+      else if (mime.includes('webp')) ext = 'webp';
+      else if (mime.includes('jpeg') || mime.includes('jpg')) ext = 'jpg';
+      else if (mime.includes('mp4')) ext = 'mp4';
+      else if (mime.includes('webm')) ext = 'webm';
+      else if (mime.includes('ogg') || mime.includes('opus')) ext = 'ogg';
+      else if (mime.includes('mpeg') || mime.includes('mp3')) ext = 'mp3';
+      else if (mime.includes('wav')) ext = 'wav';
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `WhatsApp_Foto_${String(index).padStart(2, '0')}.${ext}`;
+      a.download = `${fallbackPrefix}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -77,6 +99,11 @@
     } catch (_) {
       return false;
     }
+  };
+
+  const triggerBlobImageDownload = async (imgEl, index) => {
+    const src = imgEl && imgEl.getAttribute('src');
+    return triggerBlobMediaDownload(src, `WhatsApp_Foto_${String(index).padStart(2, '0')}`, 'jpg');
   };
 
   const extractMessageData = (row) => {
@@ -114,13 +141,136 @@
 
     return {
       sender,
+      dateYmd: (parsed && parsed.dateYmd) || '',
       dateShort,
       timeHm,
       body,
       fileName,
       hasImg,
-      hasDownloadable: Boolean(fileName || hasImg || findDownloadTriggerInRow(row)),
+      isOut,
+      hasDownloadable: Boolean(fileName || hasImg || extractBubbleInlineMedia(row) || findDownloadTriggerInRow(row)),
     };
+  };
+
+  const rowsToExportMessages = (rows) => {
+    const chatName = cleanField(lastActiveChat || 'Chat_WhatsApp');
+    return rows
+      .map((row) => {
+        const d = extractMessageData(row);
+        let text = d.body;
+        if (!text && d.hasImg) text = '[Foto]';
+        return {
+          chat: chatName,
+          sender: cleanField(d.sender),
+          date_ymd: d.dateYmd,
+          time_hm: d.timeHm,
+          text,
+          file_name: cleanField(d.fileName),
+          is_out: Boolean(d.isOut),
+        };
+      })
+      .filter((m) => m.text || m.file_name);
+  };
+
+  const saveAsSelectedMessages = () => {
+    const rows = getOrderedSelectedRows();
+    const messages = rowsToExportMessages(rows);
+    if (messages.length === 0) {
+      showToast('Tidak ada pesan terpilih untuk disimpan');
+      return;
+    }
+    sendOp('save_as_chat', {
+      title: cleanField(lastActiveChat || 'Pesan_WhatsApp'),
+      subtitle: `Pesan Terpilih (${messages.length} pesan)`,
+      messages,
+    });
+    clearMessageSelection();
+  };
+
+  const saveAsCurrentChat = () => {
+    const rows = getMainMessageRows();
+    const messages = rowsToExportMessages(rows);
+    if (messages.length === 0) {
+      showToast('Buka salah satu chat dulu agar pesannya bisa di-Save As');
+      return;
+    }
+    sendOp('save_as_chat', {
+      title: cleanField(lastActiveChat || 'Chat_WhatsApp'),
+      subtitle: `Arsip Percakapan (${messages.length} pesan termuat di chat)`,
+      messages,
+    });
+  };
+
+  const trySaveAsOpenMediaLightbox = () => {
+    const dlBtn = WA_DOM.lightboxDownload();
+    if (dlBtn) {
+      sendOp('save_as_next_download');
+      fireFullClick(dlBtn.closest('button, [role="button"]') || dlBtn);
+      return true;
+    }
+    const mediaEl = WA_DOM.lightboxMedia();
+    if (mediaEl) {
+      const src = mediaEl.getAttribute('src') || mediaEl.currentSrc || '';
+      if (src) {
+        const isVid = mediaEl.tagName === 'VIDEO';
+        sendOp('save_as_next_download');
+        triggerBlobMediaDownload(
+          src,
+          `${cleanField(lastActiveChat || 'WhatsApp')}_${isVid ? 'Video' : 'Foto'}`,
+          isVid ? 'mp4' : 'jpg'
+        );
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const triggerUniversalSaveAs = () => {
+    if (selectedMsgMap.size > 0) {
+      saveAsSelectedMessages();
+      return;
+    }
+    if (smartState.open && lastSmartItems.length > 0) {
+      saveAsSmartSearchResults();
+      return;
+    }
+    if (trySaveAsOpenMediaLightbox()) {
+      return;
+    }
+    if (WA_DOM.main()) {
+      saveAsCurrentChat();
+      return;
+    }
+    showToast('Buka chat, pilih pesan, atau klik file untuk Save As (Ctrl+S)');
+  };
+
+  const mountChatHeaderSaveBtn = () => {
+    if (state.locked) return;
+    const header = WA_DOM.mainHeader();
+    if (!header) return;
+    if (header.querySelector('#wad-chat-save-btn')) return;
+
+    const btn = document.createElement('button');
+    btn.id = 'wad-chat-save-btn';
+    btn.type = 'button';
+    btn.title = 'Save As chat ini ke HTML, TXT, Markdown, Excel CSV, atau JSON (Ctrl+S)';
+    btn.textContent = '💾 Save As';
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      if (selectedMsgMap.size > 0) saveAsSelectedMessages();
+      else saveAsCurrentChat();
+    });
+
+    const headerChildren = Array.from(header.children).filter(
+      (el) => el.nodeType === 1 && el.getBoundingClientRect().width > 0
+    );
+    const rightSlot = headerChildren[headerChildren.length - 1];
+    if (rightSlot && rightSlot !== header) {
+      header.insertBefore(btn, rightSlot);
+    } else {
+      header.appendChild(btn);
+    }
   };
 
   const getOrderedSelectedRows = () => {
@@ -192,29 +342,36 @@
     ta.remove();
   };
 
-  const downloadSelectedAsZip = () => {
+  const downloadSelectedAsZip = (saveAs = false) => {
     const rows = getOrderedSelectedRows();
     const tasks = [];
     rows.forEach((row) => {
       const fileName = extractBubbleFileName(row);
       const img = extractBubbleInlineImage(row);
+      const media = !fileName && !img ? extractBubbleInlineMedia(row) : null;
       const dlBtn = findDownloadTriggerInRow(row);
       if (fileName && dlBtn) {
         tasks.push({ type: 'doc', btn: dlBtn, name: fileName });
       } else if (img) {
         tasks.push({ type: 'img', img });
+      } else if (media) {
+        tasks.push({ type: 'media', media });
       } else if (dlBtn) {
         tasks.push({ type: 'doc', btn: dlBtn, name: '' });
       }
     });
 
     if (tasks.length === 0) {
-      showToast('Tidak ada file/foto di pesan terpilih — gunakan Salin Rapi atau .TXT');
+      showToast('Tidak ada file/media di pesan terpilih — gunakan Save As atau Salin Rapi');
       return;
     }
 
     const label = `${lastActiveChat || 'WhatsApp'}_Files`;
-    sendOp('zip_batch_start', { expected: tasks.length, label: cleanField(label) });
+    sendOp('zip_batch_start', {
+      expected: tasks.length,
+      label: cleanField(label),
+      save_as: Boolean(saveAs),
+    });
 
     tasks.forEach((task, idx) => {
       setTimeout(() => {
@@ -222,6 +379,12 @@
           fireFullClick(task.btn);
         } else if (task.type === 'img') {
           triggerBlobImageDownload(task.img, idx + 1);
+        } else if (task.type === 'media') {
+          triggerBlobMediaDownload(
+            task.media.src,
+            `WhatsApp_${task.media.kind}_${String(idx + 1).padStart(2, '0')}`,
+            task.media.kind === 'video' ? 'mp4' : 'ogg'
+          );
         }
       }, idx * 550);
     });
@@ -231,13 +394,6 @@
       sendOp('zip_batch_finalize');
     }, tasks.length * 950 + 5500);
 
-    clearMessageSelection();
-  };
-
-  const exportSelectedAsTxt = () => {
-    const text = formatSelectedMessages(selCopyMode);
-    if (!text) return;
-    sendOp('export_text', { chat: cleanField(lastActiveChat || 'WhatsApp'), text });
     clearMessageSelection();
   };
 
@@ -295,9 +451,23 @@
     const zipBtn = document.createElement('button');
     zipBtn.type = 'button';
     zipBtn.className = downloadableCount > 0 ? 'wad-sel-btn primary' : 'wad-sel-btn';
-    zipBtn.title = 'Unduh semua file/foto terpilih dan kemas otomatis menjadi 1 file ZIP';
-    zipBtn.textContent = downloadableCount > 0 ? `📦 Unduh & ZIP (${downloadableCount})` : '📦 Unduh & ZIP';
-    zipBtn.addEventListener('click', downloadSelectedAsZip);
+    zipBtn.title = 'Unduh semua file/media terpilih dan kemas otomatis menjadi 1 file ZIP';
+    zipBtn.textContent = downloadableCount > 0 ? `📦 ZIP (${downloadableCount})` : '📦 ZIP';
+    zipBtn.addEventListener('click', () => downloadSelectedAsZip(false));
+
+    const zipSaveAsBtn = document.createElement('button');
+    zipSaveAsBtn.type = 'button';
+    zipSaveAsBtn.className = 'wad-sel-btn';
+    zipSaveAsBtn.title = 'Unduh file/media terpilih lalu pilih folder & nama file ZIP (Save As)';
+    zipSaveAsBtn.textContent = '💾 ZIP Save As';
+    zipSaveAsBtn.addEventListener('click', () => downloadSelectedAsZip(true));
+
+    const saveAsMsgBtn = document.createElement('button');
+    saveAsMsgBtn.type = 'button';
+    saveAsMsgBtn.className = 'wad-sel-btn primary';
+    saveAsMsgBtn.title = 'Simpan pesan terpilih sebagai HTML, TXT, Markdown, Excel CSV, atau JSON (Ctrl+S)';
+    saveAsMsgBtn.textContent = '💾 Save As…';
+    saveAsMsgBtn.addEventListener('click', saveAsSelectedMessages);
 
     const starBtn = document.createElement('button');
     starBtn.type = 'button';
@@ -306,13 +476,6 @@
     starBtn.textContent = '⭐ Tandai';
     starBtn.addEventListener('click', bookmarkSelectedMessages);
 
-    const txtBtn = document.createElement('button');
-    txtBtn.type = 'button';
-    txtBtn.className = 'wad-sel-btn';
-    txtBtn.title = 'Simpan pesan terpilih menjadi file .TXT di folder unduhan';
-    txtBtn.textContent = '📄 .TXT';
-    txtBtn.addEventListener('click', exportSelectedAsTxt);
-
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'wad-del';
@@ -320,11 +483,13 @@
     cancelBtn.textContent = '×';
     cancelBtn.addEventListener('click', clearMessageSelection);
 
-    selBarEl.append(countPill, copyBtn, modeBtn, zipBtn, starBtn, txtBtn, cancelBtn);
+    selBarEl.append(countPill, copyBtn, modeBtn, saveAsMsgBtn, zipBtn);
+    if (downloadableCount > 0) selBarEl.appendChild(zipSaveAsBtn);
+    selBarEl.append(starBtn, cancelBtn);
     selBarEl.classList.add('open');
   };
 
-  // --- Direct File Open Pill right on Document & Photo Bubbles inside #main ---
+  // --- Direct File Open & 1-Click Save As Pills on Document, Photo, Video & Voice Note Bubbles ---
   const decorateMainFileBubbles = () => {
     if (state.locked) return;
     const rows = getMainMessageRows();
@@ -333,10 +498,17 @@
     for (const row of rows) {
       const fileName = extractBubbleFileName(row);
       const img = !fileName ? extractBubbleInlineImage(row) : null;
-      if (!fileName && !img) continue;
+      const media = !fileName && !img ? extractBubbleInlineMedia(row) : null;
+      if (!fileName && !img && !media) continue;
 
       const localPath = fileName ? localMap[fileName.toLowerCase()] || '' : '';
-      const desiredState = localPath ? `ready:${localPath}` : fileName ? `dl:${fileName}` : 'img';
+      const desiredState = localPath
+        ? `ready:${localPath}`
+        : fileName
+          ? `dl:${fileName}`
+          : img
+            ? 'img'
+            : `media:${media.kind}:${media.src.slice(-16)}`;
       const existing = row.querySelector('.wad-open-wrap');
       if (existing && existing.dataset.wadState === desiredState) continue;
       if (existing) existing.remove();
@@ -363,6 +535,17 @@
           sendOp('open_file', { path: localPath });
         });
 
+        const saveAsCopyBtn = document.createElement('button');
+        saveAsCopyBtn.type = 'button';
+        saveAsCopyBtn.className = 'wad-open-pill';
+        saveAsCopyBtn.title = 'Simpan salinan file ini ke lokasi lain (Save As)';
+        saveAsCopyBtn.textContent = '💾 Save As';
+        saveAsCopyBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendOp('save_as_file', { path: localPath });
+        });
+
         const dirBtn = document.createElement('button');
         dirBtn.type = 'button';
         dirBtn.className = 'wad-open-pill';
@@ -373,7 +556,7 @@
           ev.preventDefault();
           sendOp('reveal_file', { path: localPath });
         });
-        wrap.append(openBtn, dirBtn);
+        wrap.append(openBtn, saveAsCopyBtn, dirBtn);
       } else if (fileName) {
         const dlBtn = findDownloadTriggerInRow(row);
         if (!dlBtn) continue;
@@ -388,7 +571,19 @@
           sendOp('open_next_download');
           fireFullClick(dlBtn);
         });
-        wrap.appendChild(directBtn);
+
+        const saveAsDocBtn = document.createElement('button');
+        saveAsDocBtn.type = 'button';
+        saveAsDocBtn.className = 'wad-open-pill';
+        saveAsDocBtn.title = `Pilih folder & nama simpan untuk "${fileName}" (Save As)`;
+        saveAsDocBtn.textContent = '💾 Save As';
+        saveAsDocBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendOp('save_as_next_download');
+          fireFullClick(dlBtn);
+        });
+        wrap.append(directBtn, saveAsDocBtn);
       } else if (img) {
         const openImgBtn = document.createElement('button');
         openImgBtn.type = 'button';
@@ -401,7 +596,37 @@
           sendOp('open_next_download');
           triggerBlobImageDownload(img, Date.now() % 99);
         });
-        wrap.appendChild(openImgBtn);
+
+        const saveAsImgBtn = document.createElement('button');
+        saveAsImgBtn.type = 'button';
+        saveAsImgBtn.className = 'wad-open-pill';
+        saveAsImgBtn.title = 'Simpan foto ini ke folder pilihan kamu (Save As)';
+        saveAsImgBtn.textContent = '💾 Save As';
+        saveAsImgBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendOp('save_as_next_download');
+          triggerBlobImageDownload(img, Date.now() % 99);
+        });
+        wrap.append(openImgBtn, saveAsImgBtn);
+      } else if (media) {
+        const label = media.kind === 'video' ? 'Video' : 'Voice Note';
+        const saveAsMediaBtn = document.createElement('button');
+        saveAsMediaBtn.type = 'button';
+        saveAsMediaBtn.className = 'wad-open-pill';
+        saveAsMediaBtn.title = `Simpan ${label} ini ke folder pilihan kamu (Save As)`;
+        saveAsMediaBtn.textContent = `💾 Save As ${label}`;
+        saveAsMediaBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          sendOp('save_as_next_download');
+          triggerBlobMediaDownload(
+            media.src,
+            `${cleanField(lastActiveChat || 'WhatsApp')}_${media.kind}`,
+            media.kind === 'video' ? 'mp4' : 'ogg'
+          );
+        });
+        wrap.appendChild(saveAsMediaBtn);
       }
 
       host.appendChild(wrap);
