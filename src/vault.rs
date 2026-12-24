@@ -309,17 +309,17 @@ impl Vault {
         self.dirty_record_ids.clear();
         self.dirty_chat_keys.clear();
 
-        if let Ok(conn) = Connection::open(&self.db_path()) {
-            if init_sqlite_schema(&conn).is_ok() {
-                let fts5 = sqlite::has_fts5() && init_sqlite_fts5(&conn).is_ok();
-                self.fts5_ready = fts5;
-                self.db = Some(conn);
-                self.load_from_sqlite();
-                self.migrate_legacy_tsv_if_needed();
-                self.rebuild_index();
-                self.rebuild_chat_index();
-                return;
-            }
+        if let Ok(conn) = Connection::open(&self.db_path())
+            && init_sqlite_schema(&conn).is_ok()
+        {
+            let fts5 = sqlite::has_fts5() && init_sqlite_fts5(&conn).is_ok();
+            self.fts5_ready = fts5;
+            self.db = Some(conn);
+            self.load_from_sqlite();
+            self.migrate_legacy_tsv_if_needed();
+            self.rebuild_index();
+            self.rebuild_chat_index();
+            return;
         }
 
         // Graceful fallback only if winsqlite3.dll is unavailable on the host OS.
@@ -1228,31 +1228,31 @@ impl Vault {
             }
 
             // "dari <nama>" / "from <nama>"
-            if sender.is_empty() && (w_low == "dari" || w_low == "from") {
-                if let Some(next_word) = words.get(i + 1) {
-                    sender = next_word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_').to_string();
-                    if !sender.is_empty() {
-                        detected_chips.push(format!("Pengirim: {sender}"));
-                        i += 2;
-                        continue;
-                    }
+            if sender.is_empty() && (w_low == "dari" || w_low == "from")
+                && let Some(next_word) = words.get(i + 1)
+            {
+                sender = next_word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_').to_string();
+                if !sender.is_empty() {
+                    detected_chips.push(format!("Pengirim: {sender}"));
+                    i += 2;
+                    continue;
                 }
             }
 
             // "di <portal>" / "portal <portal>"
-            if portal_id.is_empty() && (w_low == "di" || w_low == "portal") {
-                if let Some(next_word) = words.get(i + 1) {
-                    let cand = next_word.to_ascii_lowercase();
-                    if let Some(matched) = self
-                        .portals
-                        .iter()
-                        .find(|p| p.name.to_ascii_lowercase() == cand || p.name.to_ascii_lowercase().contains(&cand))
-                    {
-                        portal_id = matched.id.clone();
-                        detected_chips.push(format!("Portal: {}", matched.name));
-                        i += 2;
-                        continue;
-                    }
+            if portal_id.is_empty() && (w_low == "di" || w_low == "portal")
+                && let Some(next_word) = words.get(i + 1)
+            {
+                let cand = next_word.to_ascii_lowercase();
+                if let Some(matched) = self
+                    .portals
+                    .iter()
+                    .find(|p| p.name.to_ascii_lowercase() == cand || p.name.to_ascii_lowercase().contains(&cand))
+                {
+                    portal_id = matched.id.clone();
+                    detected_chips.push(format!("Portal: {}", matched.name));
+                    i += 2;
+                    continue;
                 }
             }
 
@@ -1327,10 +1327,10 @@ impl Vault {
             if query.scope == "personal" && rec.is_group {
                 return false;
             }
-            if let Some(portal) = portal_filter {
-                if !portal.matches_chat(&rec.chat) {
-                    return false;
-                }
+            if let Some(portal) = portal_filter
+                && !portal.matches_chat(&rec.chat)
+            {
+                return false;
             }
             if query.kind == "files" {
                 if !rec.kind.is_file_like() && rec.local_path.is_empty() {

@@ -51,7 +51,6 @@ jobs:
         run: cargo test --locked
 
       - name: Run Clippy audit
-        continue-on-error: true
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Build release binary

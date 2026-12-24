@@ -358,19 +358,14 @@ fn main() -> wry::Result<()> {
                     if std::mem::take(&mut pending_maximize) {
                         window.set_maximized(true);
                     }
-                    if let Some(deep_url) = platform::take_pending_url(&profile) {
-                        if deep_url != WHATSAPP_WEB_URL {
-                            if let Some(safe_url) = protocol::resolve_deep_link(&deep_url)
-                                .or_else(|| {
-                                    (classify_url(&deep_url) == NavigationDecision::AllowInApp)
-                                        .then_some(deep_url)
-                                })
-                            {
-                                if safe_url != WHATSAPP_WEB_URL {
-                                    let _ = webview.load_url(&safe_url);
-                                }
-                            }
-                        }
+                    if let Some(deep_url) = platform::take_pending_url(&profile)
+                        && deep_url != WHATSAPP_WEB_URL
+                        && let Some(safe_url) = protocol::resolve_deep_link(&deep_url).or_else(|| {
+                            (classify_url(&deep_url) == NavigationDecision::AllowInApp).then_some(deep_url)
+                        })
+                        && safe_url != WHATSAPP_WEB_URL
+                    {
+                        let _ = webview.load_url(&safe_url);
                     }
                 }
                 AppEvent::ToggleWindow => {

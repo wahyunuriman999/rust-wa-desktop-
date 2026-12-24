@@ -362,10 +362,10 @@ pub fn pick_save_as_zip_dialog(initial_dir: &Path, label: &str) -> Option<PathBu
 
 /// Copies an existing file safely to a user-chosen Save As destination.
 pub fn copy_file_save_as(src: &Path, dest: &Path) -> std::io::Result<()> {
-    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src), std::fs::canonicalize(dest)) {
-        if a == b {
-            return Ok(());
-        }
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src), std::fs::canonicalize(dest))
+        && a == b
+    {
+        return Ok(());
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;

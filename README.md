@@ -24,7 +24,7 @@
 
 ## Download (Windows x64)
 
-* **[Browse Latest Releases (v1.0.0)](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/latest)** — available as a per-user Windows Installer (`WaDesktopRust-v1.0.0-win-x64-setup.exe`, no admin required) and a portable `.zip`, accompanied by `SHA256SUMS.txt`.
+* **[Browse Latest Releases (v1.1.0)](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/latest)** — available as a per-user Windows Installer (`WaDesktopRust-v1.1.0-win-x64-setup.exe`, no admin required) and a portable `.zip`, accompanied by `SHA256SUMS.txt`.
 
 > **Windows SmartScreen note**: Community open-source binaries are not signed with a paid EV code-signing certificate yet. Windows may show *"Windows protected your PC"* on first run. Verify the download against `SHA256SUMS.txt` or build directly from source below.
 
@@ -104,7 +104,7 @@ Official WhatsApp desktop clients either carry heavy browser runtimes or lack de
 
 ---
 
-## Architecture (v1.0.0)
+## Architecture (v1.1.0)
 
 100% pure Rust Win32/WinRT runtime — **zero `powershell.exe` or `cmd.exe` subprocesses**, typed JSON v1 IPC (`serde` / `serde_json`), embedded OS SQLite WAL + FTS5 (`winsqlite3.dll`), and a modular build-time bundled `frontend/` with a single centralized WhatsApp DOM selector adapter:
 

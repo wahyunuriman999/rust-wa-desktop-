@@ -113,16 +113,16 @@ impl Settings {
             }
         }
 
-        if let (Some(x), Some(y), Some(width), Some(height)) = (x, y, w, h) {
-            if width >= MIN_RESTORE_SIZE && height >= MIN_RESTORE_SIZE {
-                settings.window = Some(WindowGeometry {
-                    x,
-                    y,
-                    width,
-                    height,
-                    maximized,
-                });
-            }
+        if let (Some(x), Some(y), Some(width), Some(height)) = (x, y, w, h)
+            && width >= MIN_RESTORE_SIZE && height >= MIN_RESTORE_SIZE
+        {
+            settings.window = Some(WindowGeometry {
+                x,
+                y,
+                width,
+                height,
+                maximized,
+            });
         }
 
         settings

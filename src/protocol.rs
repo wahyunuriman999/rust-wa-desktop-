@@ -28,10 +28,10 @@ where
         if s == AUTOSTART_ARG {
             opts.start_hidden = true;
         } else if s == "--profile" {
-            if let Some(name) = iter.next() {
-                if let Some(clean) = sanitize_profile_name(name.as_ref()) {
-                    opts.profile = clean;
-                }
+            if let Some(name) = iter.next()
+                && let Some(clean) = sanitize_profile_name(name.as_ref())
+            {
+                opts.profile = clean;
             }
         } else if let Some(name) = s.strip_prefix("--profile=") {
             if let Some(clean) = sanitize_profile_name(name) {

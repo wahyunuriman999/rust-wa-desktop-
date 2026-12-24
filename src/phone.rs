@@ -17,10 +17,10 @@ pub fn normalize_phone_number(raw: &str) -> Option<String> {
         }
     }
 
-    if let Some(local) = digits.strip_prefix('0') {
-        if local.len() >= 8 {
-            digits = format!("62{local}");
-        }
+    if let Some(local) = digits.strip_prefix('0')
+        && local.len() >= 8
+    {
+        digits = format!("62{local}");
     }
 
     if (7..=15).contains(&digits.len()) && !digits.starts_with('0') {

@@ -16,7 +16,7 @@
 
 ## Download Langsung (Windows x64)
 
-* **[Lihat Rilis Terbaru (v1.0.0)](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/latest)** — tersedia Installer Windows (`WaDesktopRust-v1.0.0-win-x64-setup.exe`, tanpa butuh hak Administrator) dan paket Portable `.zip`, lengkap dengan `SHA256SUMS.txt`.
+* **[Lihat Rilis Terbaru (v1.1.0)](https://github.com/wahyunuriman999/rust-wa-desktop-/releases/latest)** — tersedia Installer Windows (`WaDesktopRust-v1.1.0-win-x64-setup.exe`, tanpa butuh hak Administrator) dan paket Portable `.zip`, lengkap dengan `SHA256SUMS.txt`.
 
 > **Catatan Windows SmartScreen**: Binary open-source ini belum memakai sertifikat code-signing berbayar, sehingga Windows dapat menampilkan peringatan *"Windows protected your PC"* pada instalasi pertama. Cocokkan hash file dengan `SHA256SUMS.txt` atau build langsung dari source code di bawah.
 
@@ -47,7 +47,7 @@
   * **`📌 Kelola`**: Pin chat tanpa batas di posisi paling atas kategori tersebut.
 * **Cari Pintar (`Ctrl+Shift+F` atau tombol `Pintar` di Search Bar)**: Filter **Jenis File** (`PDF`, `Excel`, `Word`, `PPT`, `Foto`, `Video`, `VN`, `Link`), **Rentang Tanggal**, **Grup / Personal / Categorize**, **Pengirim**, dan ketik bahasa santai (mis. `excel dari budi minggu lalu di kerja`).
 * **Brankas Lokal SQLite WAL + FTS5 per Nomor WA**: Data Categorize, daftar chat, indeks pencarian, dan catatan file unduhan disimpan lokal terpisah per nomor di database **SQLite 3 WAL + FTS5** (`%LOCALAPPDATA%\WaDesktopRust\vault\acc_<nomor>\vault.db` via `winsqlite3.dll` bawaan Windows, migrasi otomatis dari `.tsv` lama). Jika logout lalu login ulang dengan nomor yang sama, seluruh Categorize, riwayat Cari Pintar, dan arsip file lokal tetap utuh.
-* **Arsitektur v1.0.0 Murni Rust Win32/WinRT**: Nol pemanggilan `powershell.exe` maupun `cmd.exe` saat runtime. Toast Action Center, Windows Hello, Folder/Save As dialog COM modern, kompresi ZIP DEFLATE, dan cek pembaruan opsional (WinHTTP) seluruhnya berjalan langsung di Rust. Seluruh modul UI dipisah rapi di `frontend/` dengan satu file adapter selektor DOM (`frontend/selectors.js`) + fitur **Diagnostik DOM WhatsApp** di `Ctrl+K`.
+* **Arsitektur v1.1.0 Murni Rust Win32/WinRT**: Nol pemanggilan `powershell.exe` maupun `cmd.exe` saat runtime. Toast Action Center, Windows Hello, Folder/Save As dialog COM modern, kompresi ZIP DEFLATE, dan cek pembaruan opsional (WinHTTP) seluruhnya berjalan langsung di Rust. Seluruh modul UI dipisah rapi di `frontend/` dengan satu file adapter selektor DOM (`frontend/selectors.js`) + fitur **Diagnostik DOM WhatsApp** di `Ctrl+K`.
 
 ### Integrasi Windows & Privasi
 * **Pengatur Lokasi Unduhan Fleksibel**: Default otomatis rapi ke `Downloads\WhatsApp\<Categorize>\<Nama Chat>\file`, bisa pilih folder default sendiri, bisa aktifkan mode **Tanya Lokasi Setiap Unduh (Save As)**, dan dilengkapi notifikasi Windows Action Center + tombol **Buka / Folder** saat selesai.
